@@ -124,3 +124,13 @@ class ConversationState(Base):
         self.current_step = step
         self.flow_data = data or {}
         self.last_message_at = datetime.utcnow()
+
+
+class WebhookReceipt(Base):
+    """Remember the result of each Meta message so a retry can resume delivery."""
+    __tablename__ = "whatsapp_webhook_receipts"
+
+    message_id = Column(String(255), primary_key=True)
+    state = Column(String(20), nullable=False)
+    updated_at = Column(DateTime, nullable=False)
+    response = Column(JSONType(), nullable=True)

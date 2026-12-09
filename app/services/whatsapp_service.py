@@ -277,90 +277,63 @@ class WhatsAppService:
                 )
                 response.raise_for_status()
                 result = response.json()
-                logger.info(f"Message sent successfully: {result}")
+                logger.debug("WhatsApp accepted an outbound request")
                 return result
         except httpx.HTTPStatusError as e:
-            logger.error(f"WhatsApp API error: {e.response.text}")
+            logger.warning("WhatsApp API returned HTTP {}", e.response.status_code)
             raise
         except Exception as e:
-            logger.error(f"Error sending WhatsApp message: {e}")
+            logger.warning("WhatsApp delivery failed: {}", type(e).__name__)
             raise
     
-    def parse_webhook_message(self, data: dict) -> Optional[Dict[str, Any]]:
-        """
-        Parse incoming webhook data into a simplified message dict.
-        
-        Returns:
-            {
-                "from": "919876543210",
-                "name": "John Doe",
-                "type": "text|button|list|...",
-                "content": "message text or button id",
-                "message_id": "wamid.xxx",
-                "timestamp": "1234567890"
-            }
-        """
-        try:
-            entry = data.get("entry", [])
-            if not entry:
-                return None
-            
-            changes = entry[0].get("changes", [])
-            if not changes:
-                return None
-            
-            value = changes[0].get("value", {})
-            messages = value.get("messages", [])
-            
-            if not messages:
-                return None
-            
-            msg = messages[0]
-            contacts = value.get("contacts", [{}])
-            contact_name = contacts[0].get("profile", {}).get("name", "Unknown")
-            
-            result = {
-                "from": msg.get("from"),
-                "name": contact_name,
-                "message_id": msg.get("id"),
-                "timestamp": msg.get("timestamp"),
-                "type": msg.get("type")
-            }
-            
-            # Parse content based on type
-            msg_type = msg.get("type")
-            
-            if msg_type == "text":
-                result["content"] = msg.get("text", {}).get("body", "")
-            
-            elif msg_type == "interactive":
-                interactive = msg.get("interactive", {})
-                int_type = interactive.get("type")
-                
-                if int_type == "button_reply":
-                    result["content"] = interactive.get("button_reply", {}).get("id", "")
-                    result["button_text"] = interactive.get("button_reply", {}).get("title", "")
-                elif int_type == "list_reply":
-                    result["content"] = interactive.get("list_reply", {}).get("id", "")
-                    result["list_title"] = interactive.get("list_reply", {}).get("title", "")
-            
-            elif msg_type == "image":
-                result["content"] = "[IMAGE]"
-                result["media_id"] = msg.get("image", {}).get("id")
-            
-            elif msg_type == "video":
-                result["content"] = "[VIDEO]"
-                result["media_id"] = msg.get("video", {}).get("id")
-            
-            else:
-                result["content"] = f"[{msg_type.upper()}]"
-            
-            return result
-            
-        except Exception as e:
-            logger.error(f"Error parsing webhook: {e}")
-            return None
+    def parse_webhook_messages(self, data: dict):
+        """Yield each inbound message in a Meta delivery, ignoring status-only changes."""
+        if data.get("object") != "whatsapp_business_account":
+            return
+        for entry in data.get("entry", []):
+            for change in entry.get("changes", []):
+                if change.get("field") != "messages":
+                    continue
+                value = change.get("value", {})
+                phone_number_id = value.get("metadata", {}).get("phone_number_id")
+                if settings.whatsapp_phone_number_id and phone_number_id != settings.whatsapp_phone_number_id:
+                    continue
+                names = {
+                    contact.get("wa_id"): contact.get("profile", {}).get("name")
+                    for contact in value.get("contacts", [])
+                }
+                for message in value.get("messages", []):
+                    sender = message.get("from")
+                    message_id = message.get("id")
+                    kind = message.get("type")
+                    if not isinstance(sender, str) or not sender.isascii() or not sender.isdecimal():
+                        continue
+                    if not 7 <= len(sender) <= 15 or not isinstance(message_id, str) or not 1 <= len(message_id) <= 255:
+                        continue
+                    if not isinstance(kind, str):
+                        continue
+
+                    content = ""
+                    if kind == "text":
+                        content = message.get("text", {}).get("body", "")
+                    elif kind == "interactive":
+                        interactive = message.get("interactive", {})
+                        reply_type = interactive.get("type")
+                        if reply_type in {"button_reply", "list_reply"}:
+                            content = interactive.get(reply_type, {}).get("id", "")
+                    elif kind == "button":
+                        content = message.get("button", {}).get("payload", "")
+                    yield {
+                        "from": sender,
+                        "name": names.get(sender) or "Unknown",
+                        "message_id": message_id,
+                        "type": kind,
+                        "content": content if isinstance(content, str) else "",
+                    }
+
+    def parse_webhook_message(self, data: dict):
+        """Return the first inbound message for existing callers."""
+        return next(self.parse_webhook_messages(data), None)
 
 
-# Singleton instance
 whatsapp_service = WhatsAppService()

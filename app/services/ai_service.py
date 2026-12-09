@@ -1,32 +1,52 @@
 """
-AI Service - Gemini-powered plan generation and NLU
+AI Service - plan generation and NLU
 """
-import json
 import logging
 from typing import Optional, Dict, Any, List
-import google.generativeai as genai
+from app.services.ai_engine import ai_engine
 
-from app.config import settings
+from pydantic import BaseModel, ConfigDict, Field
 
 logger = logging.getLogger(__name__)
 
 
+class PlanSection(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+
+class WorkoutDay(PlanSection):
+    intensity: str = "medium"
+    warmup: list[str] = Field(default_factory=list)
+    cooldown: list[str] = Field(default_factory=list)
+    exercises: list[PlanSection] = Field(default_factory=list)
+
+
+class WorkoutDraft(PlanSection):
+    total_days: int = Field(ge=1, le=7)
+    days: dict[str, WorkoutDay] = Field(min_length=1, max_length=7)
+
+
+class Meal(PlanSection):
+    items: list[str] = Field(min_length=1)
+
+
+class DietDraft(PlanSection):
+    daily_calories: int = Field(gt=0)
+    protein_grams: int = Field(ge=0)
+    carbs_grams: int = Field(ge=0)
+    fat_grams: int = Field(ge=0)
+    meals: dict[str, Meal] = Field(min_length=1)
+    tips: list[str] = Field(default_factory=list)
+
+
 class AIService:
     """
-    Service for AI-powered features using Google Gemini.
+    Use the configured provider for plans and fall back to built-in templates.
     - Workout plan generation
     - Diet plan generation
     - Intent classification
     - Natural conversation handling
     """
-    
-    def __init__(self):
-        if settings.gemini_api_key:
-            genai.configure(api_key=settings.gemini_api_key)
-            self.model = genai.GenerativeModel(settings.gemini_model)
-        else:
-            self.model = None
-            logger.warning("Gemini API key not configured. AI features disabled.")
     
     async def generate_workout_plan(
         self,
@@ -65,7 +85,7 @@ class AIService:
                 }
             }
         """
-        if not self.model:
+        if not ai_engine.available:
             return self._get_default_workout_plan(goal, days_per_week)
         
         equipment = ", ".join(available_equipment) if available_equipment else "full gym equipment"
@@ -120,10 +140,10 @@ Return ONLY valid JSON in this exact format:
 Include exercises appropriate for a gym in India."""
 
         try:
-            response = await self._generate_json(prompt)
-            return response
+            response = await ai_engine.generate_json(prompt, max_tokens=4000)
+            return WorkoutDraft.model_validate(response).model_dump()
         except Exception as e:
-            logger.error(f"Error generating workout plan: {e}")
+            logger.warning("Could not generate workout plan: %s", type(e).__name__)
             return self._get_default_workout_plan(goal, days_per_week)
     
     async def generate_diet_plan(
@@ -149,7 +169,7 @@ Include exercises appropriate for a gym in India."""
                 "meals": { ... }
             }
         """
-        if not self.model:
+        if not ai_engine.available:
             return self._get_default_diet_plan(goal, dietary_preference)
         
         # Calculate BMR using Mifflin-St Jeor
@@ -228,10 +248,10 @@ Return ONLY valid JSON in this exact format:
 }}"""
 
         try:
-            response = await self._generate_json(prompt)
-            return response
+            response = await ai_engine.generate_json(prompt, max_tokens=4000)
+            return DietDraft.model_validate(response).model_dump()
         except Exception as e:
-            logger.error(f"Error generating diet plan: {e}")
+            logger.warning("Could not generate diet plan: %s", type(e).__name__)
             return self._get_default_diet_plan(goal, dietary_preference)
     
     async def classify_intent(self, message: str) -> Dict[str, Any]:
@@ -245,7 +265,7 @@ Return ONLY valid JSON in this exact format:
                 "entities": {"class_type": "yoga", "time": "6am"}
             }
         """
-        if not self.model:
+        if not ai_engine.available:
             return self._simple_intent_classification(message)
         
         prompt = f"""Classify the user's intent from this gym-related message.
@@ -280,7 +300,7 @@ Return ONLY valid JSON:
 }}"""
 
         try:
-            response = await self._generate_json(prompt)
+            response = await ai_engine.generate_json(prompt, max_tokens=4000)
             return response
         except Exception as e:
             logger.error(f"Error classifying intent: {e}")
@@ -307,7 +327,7 @@ Return ONLY valid JSON:
                 "new_plan": { ... }
             }
         """
-        if not self.model:
+        if not ai_engine.available:
             return {"should_adapt": False, "adaptations": [], "new_plan": current_plan}
         
         prompt = f"""Analyze this fitness progress and suggest plan adaptations.
@@ -339,26 +359,11 @@ Return ONLY valid JSON:
 }}"""
 
         try:
-            response = await self._generate_json(prompt)
+            response = await ai_engine.generate_json(prompt, max_tokens=4000)
             return response
         except Exception as e:
             logger.error(f"Error adapting plan: {e}")
             return {"should_adapt": False, "adaptations": [], "new_plan": current_plan}
-    
-    async def _generate_json(self, prompt: str) -> Dict:
-        """Generate JSON response from Gemini."""
-        response = self.model.generate_content(prompt)
-        text = response.text.strip()
-        
-        # Clean up response - remove markdown code blocks if present
-        if text.startswith("```"):
-            text = text.split("\n", 1)[1]  # Remove first line
-        if text.endswith("```"):
-            text = text.rsplit("\n", 1)[0]  # Remove last line
-        if text.startswith("json"):
-            text = text[4:].strip()
-        
-        return json.loads(text)
     
     def _simple_intent_classification(self, message: str) -> Dict[str, Any]:
         """Fallback intent classification without AI."""
@@ -386,7 +391,8 @@ Return ONLY valid JSON:
     
     def _get_default_workout_plan(self, goal: str, days: int = 5) -> Dict:
         """Return a default workout plan when AI is unavailable."""
-        return {
+        plan = {
+            "source": "template",
             "focus": "Full Body Fitness",
             "total_days": days,
             "weekly_tips": ["Stay hydrated", "Rest well between sets", "Focus on form over weight"],
@@ -456,9 +462,16 @@ Return ONLY valid JSON:
             }
         }
     
+        for day, template in zip(("saturday", "sunday"), ("tuesday", "monday")):
+            if days > sum(bool(item["duration_mins"]) for item in plan["days"].values()):
+                plan["days"][day] = plan["days"][template].copy()
+        return plan
+
     def _get_default_diet_plan(self, goal: str, diet_pref: str) -> Dict:
         """Return a default diet plan when AI is unavailable."""
-        is_veg = diet_pref in ["veg", "vegan"]
+        includes_meat = diet_pref == "non_veg"
+        includes_eggs = diet_pref in {"non_veg", "eggetarian"}
+        is_vegan = diet_pref == "vegan"
         
         base_plan = {
             "daily_calories": 1800 if goal == "weight_loss" else 2200,
@@ -477,9 +490,9 @@ Return ONLY valid JSON:
                     "time": "8:00 AM",
                     "name": "Power Breakfast",
                     "items": [
-                        "2 egg white omelette with veggies" if not is_veg else "Moong dal chilla (2 pcs)",
+                        "2 egg white omelette with veggies" if includes_eggs else "Moong dal chilla (2 pcs)",
                         "2 multigrain toast",
-                        "1 glass milk"
+                        "1 glass unsweetened soy milk" if is_vegan else "1 glass milk"
                     ],
                     "calories": 350,
                     "protein": 20
@@ -487,7 +500,7 @@ Return ONLY valid JSON:
                 "mid_morning": {
                     "time": "11:00 AM",
                     "name": "Protein Snack",
-                    "items": ["Greek yogurt with berries" if not is_veg else "Chana chaat (1 cup)", "Green tea"],
+                    "items": ["Greek yogurt with berries" if not is_vegan else "Chana chaat (1 cup)", "Green tea"],
                     "calories": 150,
                     "protein": 12
                 },
@@ -497,7 +510,7 @@ Return ONLY valid JSON:
                     "items": [
                         "1 cup rice or 2 roti",
                         "1 cup dal",
-                        "Grilled chicken (100g)" if not is_veg else "Paneer bhurji (100g)",
+                        "Grilled chicken (100g)" if includes_meat else ("Tofu bhurji (100g)" if is_vegan else "Paneer bhurji (100g)"),
                         "Mixed vegetable sabzi",
                         "Salad with cucumber & tomato"
                     ],
@@ -516,7 +529,7 @@ Return ONLY valid JSON:
                     "name": "Light Dinner",
                     "items": [
                         "2 roti or 1 cup brown rice",
-                        "Fish curry (150g)" if not is_veg else "Tofu stir fry (150g)",
+                        "Fish curry (150g)" if includes_meat else "Tofu stir fry (150g)",
                         "Vegetable soup",
                         "Small salad"
                     ],
@@ -526,14 +539,14 @@ Return ONLY valid JSON:
                 "post_workout": {
                     "time": "After workout",
                     "name": "Recovery",
-                    "items": ["Protein shake" if not is_veg else "Soy protein shake", "1 banana"],
+                    "items": ["Protein shake" if not is_vegan else "Soy protein shake", "1 banana"],
                     "calories": 200,
                     "protein": 25
                 }
             },
             "hydration": "3-4 liters of water daily",
             "supplements": [
-                {"name": "Whey Protein" if not is_veg else "Plant Protein", "timing": "Post-workout", "optional": False},
+                {"name": "Plant Protein" if is_vegan else "Whey Protein", "timing": "Post-workout", "optional": True},
                 {"name": "Multivitamin", "timing": "With breakfast", "optional": True}
             ],
             "tips": [
@@ -545,6 +558,7 @@ Return ONLY valid JSON:
             ]
         }
         
+        base_plan["source"] = "template"
         return base_plan
 
 

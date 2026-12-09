@@ -2,7 +2,7 @@
 Workout Plan Model - AI-generated personalized workout plans
 """
 from datetime import datetime
-from sqlalchemy import Column, String, Integer, DateTime, Boolean, Text, ForeignKey
+from sqlalchemy import Column, String, Integer, Float, DateTime, Boolean, Text, ForeignKey
 from sqlalchemy.orm import relationship
 
 from app.database import Base
@@ -111,7 +111,7 @@ class WeeklyCheckin(Base):
     week_number = Column(Integer, nullable=False)
     
     # Progress data
-    weight_kg = Column(Integer, nullable=True)  # Stored as grams for precision
+    weight_kg = Column(Float, nullable=True)
     energy_level = Column(Integer, nullable=True)  # 1-5 rating
     diet_compliance = Column(String(20), nullable=True)  # full/mostly/poor
     sleep_quality = Column(Integer, nullable=True)  # 1-5 rating

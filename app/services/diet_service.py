@@ -6,7 +6,7 @@ from datetime import datetime, timedelta
 from typing import Optional, List, Dict, Any
 from uuid import UUID
 from sqlalchemy.orm import Session
-from sqlalchemy import and_
+from sqlalchemy import and_, update
 
 from app.models.diet import DietPlan, WeightLog
 from app.models.member import Member
@@ -33,14 +33,6 @@ class DietService:
         Generate a new diet plan for a member.
         Uses AI to create personalized meal plan based on member profile.
         """
-        # Deactivate existing current plans
-        self.db.query(DietPlan).filter(
-            and_(
-                DietPlan.member_id == member.id,
-                DietPlan.is_current == True
-            )
-        ).update({"is_current": False})
-        
         # Get member details
         goal = member.primary_goal.value if member.primary_goal else "general_fitness"
         diet_pref = member.dietary_preference.value if member.dietary_preference else "non_veg"
@@ -57,6 +49,17 @@ class DietService:
             activity_level="moderate"
         )
         
+        # Generate before taking the write lock. Serialize replacements for this member.
+        self.db.execute(update(Member).where(Member.id == member.id).values(
+            updated_at=Member.updated_at
+        ))
+        self.db.query(DietPlan).filter(
+            and_(
+                DietPlan.member_id == member.id,
+                DietPlan.is_current == True
+            )
+        ).update({"is_current": False})
+
         # Create diet plan
         diet_plan = DietPlan(
             member_id=member.id,
@@ -85,7 +88,7 @@ class DietService:
                 DietPlan.member_id == member_id,
                 DietPlan.is_current == True
             )
-        ).first()
+        ).order_by(DietPlan.created_at.desc()).first()
     
     def get_plan_summary(self, plan: DietPlan) -> Dict[str, Any]:
         """Get a summary of the diet plan."""
@@ -108,7 +111,7 @@ class DietService:
             return "No diet plan generated yet. Let me create one for you!"
         
         lines = [
-            "🍎 *Your Personalized Diet Plan*",
+            "🍎 *Sample Diet Plan*" if plan.plan_json.get("source") == "template" else "🍎 *Your Personalized Diet Plan*",
             "",
             f"📊 *Daily Targets:*",
             f"  🔥 Calories: {plan.daily_calories} kcal",

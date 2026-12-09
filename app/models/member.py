@@ -116,9 +116,9 @@ class Member(Base):
         delta = self.membership_end - date.today()
         return max(0, delta.days)
     
-    def update_streak(self, workout_today: bool = True):
+    def update_streak(self, workout_today: bool = True, today: date | None = None):
         """Update workout streak"""
-        today = date.today()
+        today = today or date.today()
         if workout_today:
             if self.last_workout_date == today:
                 return  # Already updated today

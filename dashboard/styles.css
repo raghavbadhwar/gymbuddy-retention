@@ -284,36 +284,6 @@ body {
     border-color: var(--border-glow);
 }
 
-.hero-stats {
-    display: flex;
-    align-items: center;
-    gap: 30px;
-}
-
-.stat {
-    display: flex;
-    flex-direction: column;
-}
-
-.stat-value {
-    font-size: 32px;
-    font-weight: 700;
-    background: var(--primary-gradient);
-    -webkit-background-clip: text;
-    -webkit-text-fill-color: transparent;
-    background-clip: text;
-}
-
-.stat-label {
-    font-size: 14px;
-    color: var(--text-muted);
-}
-
-.stat-divider {
-    width: 1px;
-    height: 40px;
-    background: var(--border-color);
-}
 
 /* ===== Phone Mockup ===== */
 .hero-visual {
@@ -331,12 +301,7 @@ body {
         0 0 0 1px rgba(255, 255, 255, 0.1),
         inset 0 0 0 1px rgba(255, 255, 255, 0.05);
     position: relative;
-    animation: float 6s ease-in-out infinite;
-}
-
-@keyframes float {
-    0%, 100% { transform: translateY(0); }
-    50% { transform: translateY(-15px); }
+    margin-inline: auto;
 }
 
 .phone-notch {
@@ -369,10 +334,6 @@ body {
     background: var(--whatsapp-dark);
 }
 
-.wa-back {
-    color: white;
-    font-size: 20px;
-}
 
 .wa-avatar {
     width: 40px;
@@ -444,12 +405,6 @@ body {
     border-bottom-right-radius: 4px;
 }
 
-.message-time {
-    font-size: 11px;
-    color: rgba(255, 255, 255, 0.5);
-    text-align: right;
-    margin-top: 4px;
-}
 
 .chat-input-area {
     display: flex;
@@ -688,113 +643,6 @@ body {
     text-align: center;
 }
 
-/* ===== Pricing Section ===== */
-.pricing-section {
-    padding: var(--section-padding);
-    max-width: var(--container-width);
-    margin: 0 auto;
-    padding-left: 40px;
-    padding-right: 40px;
-}
-
-.pricing-grid {
-    display: grid;
-    grid-template-columns: repeat(3, 1fr);
-    gap: 24px;
-    align-items: start;
-}
-
-.pricing-card {
-    padding: 40px;
-    background: var(--bg-card);
-    border: 1px solid var(--border-color);
-    border-radius: 24px;
-    text-align: center;
-    position: relative;
-    transition: all var(--transition-smooth);
-}
-
-.pricing-card:hover {
-    transform: translateY(-4px);
-}
-
-.pricing-card.featured {
-    background: linear-gradient(135deg, rgba(102, 126, 234, 0.1), rgba(118, 75, 162, 0.1));
-    border-color: rgba(102, 126, 234, 0.4);
-    transform: scale(1.05);
-}
-
-.pricing-card.featured:hover {
-    transform: scale(1.07);
-}
-
-.popular-badge {
-    position: absolute;
-    top: -12px;
-    left: 50%;
-    transform: translateX(-50%);
-    padding: 6px 16px;
-    background: var(--primary-gradient);
-    border-radius: 50px;
-    font-size: 12px;
-    font-weight: 600;
-    color: white;
-}
-
-.pricing-header {
-    margin-bottom: 32px;
-}
-
-.pricing-header h3 {
-    font-size: 24px;
-    margin-bottom: 16px;
-}
-
-.price {
-    display: flex;
-    align-items: baseline;
-    justify-content: center;
-    gap: 4px;
-}
-
-.currency {
-    font-size: 24px;
-    color: var(--text-secondary);
-}
-
-.amount {
-    font-size: 48px;
-    font-weight: 700;
-    background: var(--primary-gradient);
-    -webkit-background-clip: text;
-    -webkit-text-fill-color: transparent;
-    background-clip: text;
-}
-
-.period {
-    color: var(--text-muted);
-}
-
-.pricing-features {
-    list-style: none;
-    text-align: left;
-    margin-bottom: 32px;
-}
-
-.pricing-features li {
-    padding: 12px 0;
-    color: var(--text-secondary);
-    border-bottom: 1px solid var(--border-color);
-}
-
-.pricing-features li:last-child {
-    border-bottom: none;
-}
-
-.pricing-card button {
-    width: 100%;
-}
-
 /* ===== Footer ===== */
 .footer {
     padding: 60px 40px;
@@ -823,57 +671,8 @@ body {
     font-size: 14px;
 }
 
-/* ===== Modal ===== */
-.modal {
-    position: fixed;
-    top: 0;
-    left: 0;
-    right: 0;
-    bottom: 0;
-    background: rgba(0, 0, 0, 0.8);
-    backdrop-filter: blur(10px);
-    display: none;
-    align-items: center;
-    justify-content: center;
-    z-index: 2000;
-}
+/* ===== Profile form ===== */
 
-.modal.active {
-    display: flex;
-}
-
-.modal-content {
-    background: #1a1a1f;
-    border: 1px solid var(--border-color);
-    border-radius: 24px;
-    padding: 40px;
-    max-width: 500px;
-    width: 90%;
-    position: relative;
-}
-
-.modal-close {
-    position: absolute;
-    top: 20px;
-    right: 20px;
-    width: 40px;
-    height: 40px;
-    background: var(--bg-card);
-    border: none;
-    border-radius: 50%;
-    color: white;
-    font-size: 24px;
-    cursor: pointer;
-}
-
-.modal-content h2 {
-    margin-bottom: 8px;
-}
-
-.modal-content > p {
-    color: var(--text-secondary);
-    margin-bottom: 24px;
-}
 
 .simulator-form {
     display: flex;
@@ -895,22 +694,6 @@ body {
     border-color: var(--border-glow);
 }
 
-.simulator-response {
-    margin-top: 24px;
-    padding: 20px;
-    background: var(--bg-card);
-    border-radius: 12px;
-    font-family: 'Courier New', monospace;
-    font-size: 13px;
-    white-space: pre-wrap;
-    max-height: 200px;
-    overflow-y: auto;
-    display: none;
-}
-
-.simulator-response.active {
-    display: block;
-}
 
 /* ===== Responsive ===== */
 @media (max-width: 1024px) {
@@ -927,28 +710,18 @@ body {
     .hero-cta {
         justify-content: center;
     }
-    
-    .hero-stats {
-        justify-content: center;
-    }
+
     
     .hero-visual {
         flex: none;
     }
     
     .features-grid,
-    .pricing-grid {
-        grid-template-columns: repeat(2, 1fr);
-    }
-    
     .commands-grid,
     .api-cards {
         grid-template-columns: 1fr;
     }
-    
-    .pricing-card.featured {
-        transform: none;
-    }
+
 }
 
 @media (max-width: 768px) {
@@ -968,13 +741,12 @@ body {
         font-size: 36px;
     }
     
-    .features-grid,
-    .pricing-grid {
-        grid-template-columns: 1fr;
+    .hero-visual {
+        width: min(300px, 100%);
     }
-    
+
     .phone-mockup {
-        width: 300px;
+        width: 100%;
         height: 620px;
     }
     
@@ -1012,19 +784,89 @@ body {
     border-bottom-left-radius: 4px;
 }
 
-.typing-indicator span {
-    width: 8px;
-    height: 8px;
-    background: rgba(255, 255, 255, 0.4);
-    border-radius: 50%;
-    animation: typingBounce 1.4s infinite ease-in-out;
+
+.message-body {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
 }
 
-.typing-indicator span:nth-child(1) { animation-delay: 0s; }
-.typing-indicator span:nth-child(2) { animation-delay: 0.2s; }
-.typing-indicator span:nth-child(3) { animation-delay: 0.4s; }
+.chat-options {
+    display: grid;
+    gap: 0.35rem;
+    margin-top: 0.65rem;
+}
 
-@keyframes typingBounce {
-    0%, 80%, 100% { transform: scale(0.7); opacity: 0.5; }
-    40% { transform: scale(1); opacity: 1; }
+.chat-options button {
+    padding: 0.45rem 0.6rem;
+    border: 1px solid #306454;
+    border-radius: 0.45rem;
+    background: #16352d;
+    color: #e8fff7;
+    text-align: left;
+    cursor: pointer;
+}
+
+.chat-options button small {
+    display: block;
+    margin-top: 0.2rem;
+}
+
+.chat-options button:disabled,
+.send-btn:disabled {
+    opacity: 0.55;
+    cursor: default;
+}
+
+.command-card {
+    color: inherit;
+    font: inherit;
+    text-align: left;
+}
+
+.profile-button {
+    margin: 1rem auto 0;
+    display: block;
+}
+
+.profile-dialog {
+    width: min(28rem, calc(100% - 2rem));
+    max-height: calc(100% - 2rem);
+    margin: auto;
+    padding: 1.5rem;
+    color: #f8fafc;
+    background: #141b2b;
+    border: 1px solid #52617a;
+    border-radius: 1rem;
+}
+
+.profile-dialog::backdrop {
+    background: rgb(0 0 0 / 65%);
+}
+
+.profile-dialog label {
+    display: grid;
+    gap: 0.3rem;
+}
+
+.profile-dialog select {
+    padding: 0.7rem;
+    color: #f8fafc;
+    background: #1d2939;
+    border: 1px solid #52617a;
+    border-radius: 0.5rem;
+    font: inherit;
+}
+
+.profile-actions {
+    display: flex;
+    gap: 0.55rem;
+    flex-wrap: wrap;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after {
+        animation-duration: 0.01ms !important;
+        transition-duration: 0.01ms !important;
+        scroll-behavior: auto !important;
+    }
 }

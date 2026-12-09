@@ -21,70 +21,15 @@ This guide will walk you through setting up GymBuddy from scratch, even if you h
 
 | Item | How to Get | Time |
 |------|------------|------|
-| **Docker Desktop** | [docker.com/download](https://docker.com/products/docker-desktop/) | 5 min |
+| **Docker Desktop (optional PostgreSQL setup)** | [docker.com/download](https://docker.com/products/docker-desktop/) | 5 min |
 | **Python 3.11+** | Pre-installed on Mac or [python.org](https://python.org) | 5 min |
 | **WhatsApp Business Account** | [business.facebook.com](https://business.facebook.com) | 1-3 days |
-| **Gemini API Key** | [aistudio.google.com](https://aistudio.google.com) | 2 min |
+| **Gemini API Key (optional)** | [aistudio.google.com](https://aistudio.google.com) | 2 min |
 | **ngrok (free)** | [ngrok.com](https://ngrok.com) | 2 min |
-
-### Check if Docker is installed
-```bash
-docker --version
-```
-If it shows a version, you're good! If not, install Docker Desktop.
-
----
 
 ## 2. Quick Start (Local Testing)
 
-### Step 1: Navigate to Project
-```bash
-cd /Users/raghav/Desktop/systems/gymbuddy
-```
-
-### Step 2: Create Environment File
-```bash
-cp .env.example .env
-```
-
-### Step 3: Start Database (PostgreSQL + Redis)
-```bash
-docker-compose up -d
-```
-Wait about 30 seconds. Check status:
-```bash
-docker-compose ps
-```
-Both services should show "Up".
-
-### Step 4: Install Python Dependencies
-```bash
-# Create virtual environment (one time)
-python3 -m venv venv
-
-# Activate it (every time)
-source venv/bin/activate
-
-# Install packages
-pip install -r requirements.txt
-```
-
-### Step 5: Start the Server
-```bash
-uvicorn app.main:app --reload --port 8000
-```
-
-### Step 6: Verify it's working
-Open in browser: http://localhost:8000
-
-You should see:
-```json
-{"service": "GymBuddy API", "status": "running"}
-```
-
-🎉 **The backend is running!** But WhatsApp isn't connected yet.
-
----
+Follow the [local setup in the README](README.md#run-locally). SQLite and sample plans are the default. Use the browser dashboard for a local test or configure Meta's callback for a real WhatsApp test.
 
 ## 3. WhatsApp Business API Setup
 
@@ -151,7 +96,7 @@ In Meta Developer Dashboard:
 1. Go to WhatsApp → Configuration
 2. Click "Edit" next to Webhook
 3. **Callback URL:** `https://YOUR-NGROK-URL/api/v1/webhooks/whatsapp`
-4. **Verify Token:** `gymbuddy_verify_token_2026`
+4. **Verify Token:** `your_unique_webhook_verify_token`
 5. Click "Verify and Save"
 
 Subscribe to these webhook fields:
@@ -212,28 +157,7 @@ uvicorn app.main:app --reload --port 8000
 
 ### Daily Startup Sequence
 
-1. **Start Docker (databases)**
-```bash
-cd /Users/raghav/Desktop/systems/gymbuddy
-docker-compose up -d
-```
-
-2. **Activate Python environment**
-```bash
-source venv/bin/activate
-```
-
-3. **Start the API server**
-```bash
-uvicorn app.main:app --reload --port 8000
-```
-
-4. **Start ngrok (if testing locally)**
-```bash
-ngrok http 8000
-```
-
-⚠️ **Note:** If ngrok URL changes, update it in Meta Developer Dashboard!
+Run GymBuddy using the [README startup command](README.md#run-locally). For a tunneled callback, set an operator key and start the HTTPS tunnel after starting GymBuddy.
 
 ### Test Your Setup
 
@@ -250,7 +174,7 @@ Use the API to add classes. Here's how:
 
 ### Using the API Docs
 
-1. Open http://localhost:8000/docs
+1. Open http://localhost:8000/docs in development mode. Use **Authorize** to enter your operator key if configured.
 2. Find `POST /api/v1/classes/`
 3. Click "Try it out"
 4. Enter class details:
@@ -424,7 +348,7 @@ uvicorn app.main:app --reload --port 8001
 ### Key Commands
 ```bash
 # Start everything
-cd /Users/raghav/Desktop/systems/gymbuddy
+cd gymbuddy-retention
 docker-compose up -d
 source venv/bin/activate
 uvicorn app.main:app --reload --port 8000

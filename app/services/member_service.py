@@ -9,8 +9,10 @@ from typing import Optional, List, Dict, Any
 from uuid import UUID
 from sqlalchemy.orm import Session
 from sqlalchemy import and_
+from sqlalchemy.exc import IntegrityError
 from loguru import logger
 
+from app.clock import gym_time
 from app.models.member import Member, MemberState, PrimaryGoal, DietaryPreference, Gender
 from app.models.message import ConversationState, Message
 
@@ -66,10 +68,17 @@ class MemberService:
         )
         
         self.db.add(member)
-        self.db.commit()
+        try:
+            self.db.commit()
+        except IntegrityError:
+            self.db.rollback()
+            existing = self.get_by_phone(phone)
+            if existing is None:
+                raise
+            return existing
         self.db.refresh(member)
         
-        logger.info(f"Created new member: {member.name} ({member.phone})")
+        logger.info("Created member {}", member.id)
         return member
     
     def update(self, member: Member, **kwargs) -> Member:
@@ -107,11 +116,11 @@ class MemberService:
         Record member activity (workout, check-in, class attendance).
         Updates state and streak accordingly.
         """
-        today = date.today()
+        today = gym_time().date()
         
         # Update streak for workouts
         if activity_type == "workout":
-            member.update_streak(workout_today=True)
+            member.update_streak(workout_today=True, today=today)
         
         # Update last activity
         member.last_workout_date = today
@@ -152,7 +161,7 @@ class MemberService:
         self.db.commit()
         self.db.refresh(member)
         
-        logger.success(f"✅ Completed onboarding for {member.phone}")
+        logger.info("Completed member onboarding")
         return member
     
     def mark_for_escalation(self, phone: str, reason: str):
@@ -163,33 +172,8 @@ class MemberService:
             phone: Member's phone number
             reason: Reason for escalation
         """
-        phone = phone.replace("+", "").replace(" ", "").strip()
-        member = self.get_by_phone(phone)
-        
-        if member:
-            # Update onboarding step to indicate escalation
-            member.onboarding_step = f"ESCALATE: {reason}"
-            member.updated_at = datetime.utcnow()
-            self.db.commit()
-            logger.warning(f"⚠️ Member {phone} marked for escalation: {reason}")
-        else:
-            # Create a conversation state entry for non-members
-            state = self.get_conversation_state(phone)
-            if state:
-                state.flow_data = state.flow_data or {}
-                state.flow_data["escalation_reason"] = reason
-                state.current_flow = "escalated"
-            else:
-                state = ConversationState(
-                    phone=phone,
-                    current_flow="escalated",
-                    current_step="pending",
-                    flow_data={"escalation_reason": reason}
-                )
-                self.db.add(state)
-            self.db.commit()
-            logger.warning(f"⚠️ Non-member {phone} escalation logged: {reason}")
-    
+        self.log_message(phone, reason, "inbound", intent="HUMAN_HELP")
+
     def log_message(
         self,
         phone: str,
@@ -225,7 +209,7 @@ class MemberService:
         self.db.commit()
         self.db.refresh(message)
         
-        logger.debug(f"💬 Logged {direction} message from {phone}: {content[:30]}...")
+        logger.debug("Stored {} message metadata", direction)
         return message
     
     def get_at_risk_members(self, days: int = 7) -> List[Member]:

@@ -8,11 +8,13 @@ from datetime import datetime, date, timedelta
 from typing import Optional, List, Dict, Any
 from uuid import UUID
 from sqlalchemy.orm import Session
-from sqlalchemy import and_, func
+from sqlalchemy import and_, update
+from sqlalchemy.orm import joinedload
 from loguru import logger
 
 from app.models.booking import Class, ClassBooking, BookingStatus
 from app.models.member import Member
+from app.clock import gym_time, gym_wall_time, utc_naive
 
 
 class BookingService:
@@ -42,7 +44,7 @@ class BookingService:
             name=name,
             class_type=class_type,
             trainer_name=trainer_name,
-            scheduled_at=scheduled_at,
+            scheduled_at=utc_naive(scheduled_at),
             duration_mins=duration_mins,
             capacity=capacity,
             room=room,
@@ -57,6 +59,18 @@ class BookingService:
         logger.info(f"Created class: {name} at {scheduled_at}")
         return gym_class
     
+    def _lock_class(self, class_id: UUID) -> Optional[Class]:
+        # A write acquires a row lock on PostgreSQL and a write lock on SQLite.
+        self.db.execute(update(Class).where(Class.id == class_id).values(
+            booked_count=Class.booked_count
+        ))
+        return self.db.get(Class, class_id, populate_existing=True)
+
+    def _lock_member(self, member: Member) -> None:
+        self.db.execute(update(Member).where(Member.id == member.id).values(
+            updated_at=Member.updated_at
+        ))
+
     def get_class(self, class_id: UUID) -> Optional[Class]:
         """Get a class by ID."""
         return self.db.query(Class).filter(Class.id == class_id).first()
@@ -87,40 +101,40 @@ class BookingService:
         
         return query.order_by(Class.scheduled_at).all()
     
-    def get_classes_for_date(self, target_date: date) -> List[Class]:
+    def get_classes_for_date(self, target_date: date, class_type: str = None) -> List[Class]:
         """Get all classes for a specific date."""
-        start = datetime.combine(target_date, datetime.min.time())
-        end = datetime.combine(target_date, datetime.max.time())
-        
-        return self.db.query(Class).filter(
-            and_(
-                Class.scheduled_at >= start,
-                Class.scheduled_at <= end,
-                Class.is_cancelled == False
-            )
-        ).order_by(Class.scheduled_at).all()
-    
-    def cancel_class(self, class_id: UUID, reason: str = None) -> Class:
-        """Cancel a class and notify all booked members."""
-        gym_class = self.get_class(class_id)
+        start = utc_naive(gym_wall_time(datetime.combine(target_date, datetime.min.time())))
+        end = utc_naive(gym_wall_time(datetime.combine(target_date + timedelta(days=1), datetime.min.time())))
+        query = self.db.query(Class).filter(
+            Class.scheduled_at >= start,
+            Class.scheduled_at < end,
+            Class.is_cancelled.is_(False),
+        )
+        if class_type:
+            query = query.filter(Class.class_type == class_type)
+        return query.order_by(Class.scheduled_at).all()
+
+    def cancel_class(self, class_id: UUID, reason: str = None) -> Optional[Class]:
+        # Cancel a class and close all outstanding reservations.
+        gym_class = self._lock_class(class_id)
         if not gym_class:
             return None
-        
+
         gym_class.is_cancelled = True
         gym_class.cancellation_reason = reason
-        
-        # Update all bookings to cancelled
+        gym_class.booked_count = 0
+        gym_class.waitlist_count = 0
         self.db.query(ClassBooking).filter(
-            and_(
-                ClassBooking.class_id == class_id,
-                ClassBooking.status == BookingStatus.BOOKED.value
-            )
-        ).update({"status": BookingStatus.CANCELLED.value})
-        
+            ClassBooking.class_id == class_id,
+            ClassBooking.status.in_([BookingStatus.BOOKED.value, BookingStatus.WAITLIST.value]),
+        ).update({
+            "status": BookingStatus.CANCELLED.value,
+            "cancelled_at": datetime.utcnow(),
+            "waitlist_position": None,
+        })
         self.db.commit()
-        logger.info(f"Cancelled class {gym_class.name}: {reason}")
         return gym_class
-    
+
     # ========== Booking Management ==========
     
     def book_class(
@@ -136,7 +150,8 @@ class BookingService:
         - Cannot book same class twice
         - Cannot book another class at same time slot
         """
-        gym_class = self.get_class(class_id)
+        self._lock_member(member)
+        gym_class = self._lock_class(class_id)
         if not gym_class:
             return {"success": False, "error": "Class not found"}
         
@@ -167,48 +182,25 @@ class BookingService:
         class_start = gym_class.scheduled_at
         class_end = class_start + timedelta(minutes=gym_class.duration_mins)
         
-        conflicting_booking = self.db.query(ClassBooking).join(Class).filter(
-            and_(
-                ClassBooking.member_id == member.id,
-                ClassBooking.status.in_([BookingStatus.BOOKED.value, BookingStatus.WAITLIST.value]),
-                Class.is_cancelled == False,
-                # Check for time overlap
-                Class.scheduled_at < class_end,  # Other class starts before this one ends
-                (Class.scheduled_at + func.make_interval(0, 0, 0, 0, 0, Class.duration_mins, 0)) > class_start  # Other class ends after this one starts
-            )
-        ).first()
-        
-        # Fallback for SQLite (doesn't have make_interval)
-        if conflicting_booking is None:
-            # Use Python-based check for SQLite compatibility
-            member_bookings = self.db.query(ClassBooking).join(Class).filter(
-                and_(
-                    ClassBooking.member_id == member.id,
-                    ClassBooking.status.in_([BookingStatus.BOOKED.value, BookingStatus.WAITLIST.value]),
-                    Class.is_cancelled == False,
-                    Class.scheduled_at.between(
-                        class_start - timedelta(hours=2),  # Check within 2 hour window
-                        class_end + timedelta(hours=2)
-                    )
-                )
-            ).all()
-            
-            for existing_booking in member_bookings:
-                other_class = existing_booking.gym_class
-                other_start = other_class.scheduled_at
-                other_end = other_start + timedelta(minutes=other_class.duration_mins)
-                
-                # Check for time overlap
-                if (class_start < other_end) and (class_end > other_start):
-                    conflicting_booking = existing_booking
-                    break
-        
+        candidates = self.db.query(ClassBooking).join(Class).options(
+            joinedload(ClassBooking.gym_class)
+        ).filter(
+            ClassBooking.member_id == member.id,
+            ClassBooking.status.in_([BookingStatus.BOOKED.value, BookingStatus.WAITLIST.value]),
+            Class.is_cancelled.is_(False),
+            Class.scheduled_at < class_end,
+        ).all()
+        conflicting_booking = next((
+            booking for booking in candidates
+            if booking.gym_class.scheduled_at + timedelta(minutes=booking.gym_class.duration_mins) > class_start
+        ), None)
+
         if conflicting_booking:
             other_class = conflicting_booking.gym_class
-            logger.warning(f"Double booking prevented for {member.phone}: {gym_class.name} conflicts with {other_class.name}")
+            logger.debug("Overlapping class reservation prevented")
             return {
                 "success": False,
-                "error": f"You already have '{other_class.name}' booked at {other_class.scheduled_at.strftime('%I:%M %p')}. Cannot book overlapping classes.",
+                "error": f"You already have '{other_class.name}' booked at {gym_time(other_class.scheduled_at).strftime('%I:%M %p')}. Cannot book overlapping classes.",
                 "conflict": {
                     "class_name": other_class.name,
                     "time": other_class.scheduled_at.isoformat()
@@ -237,7 +229,7 @@ class BookingService:
         self.db.commit()
         self.db.refresh(booking)
         
-        logger.success(f"✅ Booked {member.phone} for {gym_class.name} - Status: {status}")
+        logger.info("Class reservation saved with status {}", status)
         
         return {
             "success": True,
@@ -254,77 +246,64 @@ class BookingService:
         class_id: UUID = None
     ) -> Dict[str, Any]:
         """Cancel a booking for a member."""
-        query = self.db.query(ClassBooking).filter(ClassBooking.member_id == member.id)
-        
+        self._lock_member(member)
+        query = self.db.query(ClassBooking).filter(
+            ClassBooking.member_id == member.id,
+            ClassBooking.status.in_([BookingStatus.BOOKED.value, BookingStatus.WAITLIST.value]),
+        )
+
         if booking_id:
             query = query.filter(ClassBooking.id == booking_id)
         elif class_id:
             query = query.filter(ClassBooking.class_id == class_id)
         else:
             return {"success": False, "error": "Provide booking_id or class_id"}
-        
-        booking = query.filter(
-            ClassBooking.status.in_([BookingStatus.BOOKED.value, BookingStatus.WAITLIST.value])
-        ).first()
-        
+
+        booking = query.first()
         if not booking:
             return {"success": False, "error": "Booking not found"}
-        
-        gym_class = self.get_class(booking.class_id)
-        
-        # Check cancellation window (4 hours before)
+
+        gym_class = self._lock_class(booking.class_id)
+        booking = query.populate_existing().first()
+        if gym_class.is_cancelled or not booking:
+            return {"success": False, "error": "Booking not found"}
+
         hours_until = (gym_class.scheduled_at - datetime.utcnow()).total_seconds() / 3600
-        if hours_until < 4:
-            return {"success": False, "error": "Cannot cancel within 4 hours of class"}
-        
-        # Update counts
-        if booking.status == BookingStatus.BOOKED.value:
-            gym_class.booked_count = max(0, gym_class.booked_count - 1)
-            # Promote from waitlist
-            self._promote_from_waitlist(gym_class)
-        else:
-            gym_class.waitlist_count = max(0, gym_class.waitlist_count - 1)
-        
-        # Cancel booking
+        minimum_hours = 4 if booking.status == BookingStatus.BOOKED.value else 0
+        if hours_until < minimum_hours:
+            error = "Cannot cancel within 4 hours of class" if minimum_hours else "Class has already started"
+            return {"success": False, "error": error}
+
+        was_booked = booking.status == BookingStatus.BOOKED.value
         booking.cancel()
-        
-        self.db.commit()
-        
-        logger.info(f"Cancelled booking for {member.phone} - {gym_class.name}")
-        return {"success": True, "class": gym_class}
-    
-    def _promote_from_waitlist(self, gym_class: Class):
-        """Promote first person from waitlist to booked."""
-        if gym_class.waitlist_count == 0:
-            return None
-        
-        # Get first in waitlist
+        booking.waitlist_position = None
+        self.db.flush()
+        if was_booked:
+            gym_class.booked_count = max(0, gym_class.booked_count - 1)
+
         waitlist = self.db.query(ClassBooking).filter(
-            and_(
-                ClassBooking.class_id == gym_class.id,
-                ClassBooking.status == BookingStatus.WAITLIST.value
-            )
-        ).order_by(ClassBooking.waitlist_position).first()
-        
-        if waitlist:
-            waitlist.status = BookingStatus.BOOKED.value
-            waitlist.waitlist_position = None
+            ClassBooking.class_id == gym_class.id,
+            ClassBooking.status == BookingStatus.WAITLIST.value,
+        ).order_by(ClassBooking.waitlist_position, ClassBooking.booked_at, ClassBooking.id).all()
+        if was_booked and waitlist:
+            promoted = waitlist.pop(0)
+            promoted.status = BookingStatus.BOOKED.value
+            promoted.waitlist_position = None
             gym_class.booked_count += 1
-            gym_class.waitlist_count -= 1
-            self.db.commit()
-            
-            logger.info(f"Promoted member from waitlist for {gym_class.name}")
-            return waitlist
-        
-        return None
-    
+
+        for position, queued in enumerate(waitlist, start=1):
+            queued.waitlist_position = position
+        gym_class.waitlist_count = len(waitlist)
+        self.db.commit()
+        return {"success": True, "class": gym_class}
+
     def get_member_bookings(
         self,
         member: Member,
         upcoming_only: bool = True
     ) -> List[Dict[str, Any]]:
         """Get all bookings for a member."""
-        query = self.db.query(ClassBooking).join(Class).filter(
+        query = self.db.query(ClassBooking).join(Class).options(joinedload(ClassBooking.gym_class)).filter(
             ClassBooking.member_id == member.id
         )
         
@@ -332,6 +311,7 @@ class BookingService:
             query = query.filter(
                 and_(
                     Class.scheduled_at >= datetime.utcnow(),
+                    Class.is_cancelled.is_(False),
                     ClassBooking.status.in_([BookingStatus.BOOKED.value, BookingStatus.WAITLIST.value])
                 )
             )
@@ -353,20 +333,29 @@ class BookingService:
             for b in bookings
         ]
     
-    def mark_attendance(self, booking_id: UUID, attended: bool = True):
-        """Mark booking as attended or no-show."""
-        booking = self.db.query(ClassBooking).filter(ClassBooking.id == booking_id).first()
+    def mark_attendance(self, class_id: UUID, booking_id: UUID, attended: bool = True):
+        # Mark a started class reservation as attended or no-show.
+        gym_class = self._lock_class(class_id)
+        if not gym_class or gym_class.is_cancelled or gym_class.scheduled_at > datetime.utcnow():
+            return None
+        booking = self.db.query(ClassBooking).filter(
+            ClassBooking.id == booking_id,
+            ClassBooking.class_id == class_id,
+            ClassBooking.status.in_([
+                BookingStatus.BOOKED.value, BookingStatus.ATTENDED.value, BookingStatus.NO_SHOW.value,
+            ]),
+        ).first()
         if not booking:
             return None
-        
-        if attended:
+
+        if attended and booking.status != BookingStatus.ATTENDED.value:
             booking.mark_attended()
-        else:
+        elif not attended:
             booking.mark_no_show()
-        
+            booking.attended_at = None
         self.db.commit()
         return booking
-    
+
     # ========== WhatsApp Formatting ==========
     
     def format_classes_for_whatsapp(self, classes: List[Class], date_str: str = None) -> str:
@@ -378,12 +367,12 @@ class BookingService:
         
         current_date = None
         for c in classes:
-            class_date = c.scheduled_at.date()
+            class_date = gym_time(c.scheduled_at).date()
             if class_date != current_date:
                 current_date = class_date
                 lines.append(f"📅 *{class_date.strftime('%A, %b %d')}*")
             
-            time_str = c.scheduled_at.strftime("%I:%M %p").lstrip("0")
+            time_str = gym_time(c.scheduled_at).strftime("%I:%M %p").lstrip("0")
             slots = c.available_slots
             slots_text = f"✅ {slots} spots" if slots > 0 else "🔴 Waitlist"
             
@@ -407,12 +396,10 @@ class BookingService:
                 "✅ *Booking Confirmed!*",
                 "",
                 f"📍 *{gym_class.name}*",
-                f"📅 {gym_class.scheduled_at.strftime('%A, %B %d')}",
-                f"⏰ {gym_class.scheduled_at.strftime('%I:%M %p').lstrip('0')}",
+                f"📅 {gym_time(gym_class.scheduled_at).strftime('%A, %B %d')}",
+                f"⏰ {gym_time(gym_class.scheduled_at).strftime('%I:%M %p').lstrip('0')}",
                 f"👤 Trainer: {gym_class.trainer_name}",
                 f"🏠 Room: {gym_class.room or 'Main Floor'}",
-                "",
-                "I'll remind you the night before and morning of!",
                 "",
                 "Reply *cancel* to cancel this booking."
             ]
@@ -422,11 +409,11 @@ class BookingService:
                 "⏳ *Added to Waitlist*",
                 "",
                 f"📍 *{gym_class.name}*",
-                f"📅 {gym_class.scheduled_at.strftime('%A, %B %d')}",
-                f"⏰ {gym_class.scheduled_at.strftime('%I:%M %p').lstrip('0')}",
+                f"📅 {gym_time(gym_class.scheduled_at).strftime('%A, %B %d')}",
+                f"⏰ {gym_time(gym_class.scheduled_at).strftime('%I:%M %p').lstrip('0')}",
                 "",
                 f"You're #{position} on the waitlist.",
-                "I'll notify you if a spot opens up!",
+                "Reply *my bookings* to check for updates.",
                 "",
                 "Reply *cancel* to leave the waitlist."
             ]
@@ -442,7 +429,7 @@ class BookingService:
         
         for b in bookings[:5]:  # Show max 5
             dt = datetime.fromisoformat(b["scheduled_at"])
-            time_str = dt.strftime("%a, %b %d at %I:%M %p").lstrip("0")
+            time_str = gym_time(dt).strftime("%a, %b %d at %I:%M %p").lstrip("0")
             status_emoji = "✅" if b["status"] == "booked" else "⏳"
             
             lines.append(f"{status_emoji} *{b['class_name']}*")
@@ -453,7 +440,7 @@ class BookingService:
         if len(bookings) > 5:
             lines.append(f"... and {len(bookings) - 5} more")
         
-        lines.append("Reply with class name to cancel a booking.")
+        lines.append("Reply *cancel* to cancel a booking.")
         return "\n".join(lines)
     
     # ========== Analytics ==========
