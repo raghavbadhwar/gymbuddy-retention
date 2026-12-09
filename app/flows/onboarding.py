@@ -78,9 +78,9 @@ class OnboardingFlow:
         """
         step = conv_state.current_step
         content = message.get("content", "").strip().lower()
-        flow_data = conv_state.flow_data or {}
+        flow_data = dict(conv_state.flow_data or {})
         
-        logger.info(f"Onboarding step: {step}, content: {content}")
+        logger.debug("Onboarding step: {}", step)
         
         if step == "goal_selection":
             return await self._handle_goal_selection(member, content, flow_data)
@@ -162,12 +162,14 @@ class OnboardingFlow:
     ) -> str:
         """Handle dietary preference selection."""
         diet_pref = None
-        if "diet_veg" in content or (content == "veg" or "vegetarian" in content):
-            diet_pref = "veg"
-        elif "diet_nonveg" in content or "non" in content or "chicken" in content or "meat" in content:
+        if content in {"diet_nonveg", "nonveg", "non veg", "non-veg", "non vegetarian", "non-vegetarian"}:
             diet_pref = "non_veg"
-        elif "diet_egg" in content or "egg" in content:
+        elif content in {"diet_egg", "egg", "eggetarian"}:
             diet_pref = "eggetarian"
+        elif content == "vegan":
+            diet_pref = "vegan"
+        elif content in {"diet_veg", "veg", "vegetarian"}:
+            diet_pref = "veg"
         
         if not diet_pref:
             return {
@@ -210,10 +212,10 @@ class OnboardingFlow:
         """Handle weight input."""
         try:
             # Clean input
-            weight_str = content.replace("kg", "").replace("kgs", "").strip()
+            weight_str = content.replace("kgs", "").replace("kg", "").strip()
             weight = float(weight_str)
             
-            if weight < 30 or weight > 250:
+            if not 30 <= weight <= 250:
                 return "That doesn't seem right. Please enter your weight in kg (e.g., 72)"
             
             flow_data["weight"] = weight
@@ -271,7 +273,7 @@ class OnboardingFlow:
 
 *Last question - What's your age?*"""
             
-        except ValueError:
+        except (ValueError, OverflowError):
             return "Please enter your height in cm (e.g., 170)"
     
     async def _handle_age(
@@ -299,35 +301,21 @@ class OnboardingFlow:
                 age=age
             )
             
-            # Generate initial plans
-            await self._generate_initial_plans(member)
-            
-            # Clear conversation state
             self.member_service.clear_conversation_state(member.phone)
-            
-            goal_text = {
-                "weight_loss": "to help you lose weight",
-                "muscle_gain": "to build muscle",
-                "general_fitness": "to keep you fit and healthy"
-            }.get(flow_data.get("goal"), "for your fitness journey")
-            
+            plans_ready = await self._generate_initial_plans(member)
+            plan_status = (
+                "Your workout and meal plans are ready."
+                if plans_ready
+                else "Your profile is saved. Send *workout* or *diet* to prepare your plan."
+            )
             return f"""🎉 *You're all set, {member.name}!*
 
-I've created personalized plans {goal_text}:
+{plan_status}
 
-✅ Custom workout plan
-✅ Personalized diet plan with {flow_data.get('diet_pref', 'your preferred')} options
-✅ Progress tracking ready
-
-*Ready to crush it?* 💪
-
-Reply:
-💪 *workout* - See today's workout
-🍎 *diet* - View your meal plan
+💪 *workout* - Today's workout
+🍎 *diet* - Meal plan
 📅 *classes* - Book a class
-📊 *progress* - Check your stats
-
-Let's get started!"""
+📊 *progress* - Check your stats"""
             
         except ValueError:
             return "Please enter your age as a number (e.g., 28)"
@@ -341,7 +329,8 @@ Let's get started!"""
             
             # Generate diet plan
             await self.diet_service.generate_plan(member, week_number=1)
-            logger.info(f"Generated diet plan for {member.phone}")
-            
-        except Exception as e:
-            logger.error(f"Error generating initial plans: {e}")
+            return True
+        except Exception as exc:
+            self.db.rollback()
+            logger.warning("Could not generate initial plans: {}", type(exc).__name__)
+            return False

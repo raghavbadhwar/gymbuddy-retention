@@ -7,6 +7,9 @@ Routes messages to appropriate flows based on:
 - Member status (new vs returning)
 """
 from typing import Dict, Any, Optional, Union
+from uuid import UUID
+from datetime import datetime
+from app.clock import gym_time
 from sqlalchemy.orm import Session
 from loguru import logger
 
@@ -35,7 +38,7 @@ class MessageHandler:
         self.onboarding_flow = OnboardingFlow(db)
         self.booking_flow = BookingFlow(db)
     
-    async def handle(self, message: Dict[str, Any]) -> Optional[Union[str, Dict]]:
+    async def handle(self, message: Dict[str, Any], intent_result: dict | None = None) -> Optional[Union[str, Dict]]:
         """
         Main message handler. Routes to appropriate flow or handles directly.
         
@@ -50,10 +53,9 @@ class MessageHandler:
             Response to send back (str or dict for rich responses)
         """
         phone = message["from"]
-        content = message.get("content", "").strip()
         name = message.get("name", "there")
         
-        logger.info(f"📨 Handling message from {phone}: {content[:50]}...")
+        logger.debug("Handling member message")
         
         # Get or create member
         member = self.member_service.get_by_phone(phone)
@@ -61,7 +63,7 @@ class MessageHandler:
         # Check if in active flow
         conv_state = self.member_service.get_conversation_state(phone)
         
-        if conv_state and conv_state.current_flow:
+        if member and conv_state and conv_state.current_flow:
             # Continue existing flow
             return await self._continue_flow(conv_state, member, message)
         
@@ -73,8 +75,8 @@ class MessageHandler:
         if not member.onboarding_completed:
             return await self.onboarding_flow.resume(member, message)
         
-        # Active member - classify intent and handle
-        return await self._handle_active_member(member, message)
+        # Active member: route the command or classified intent.
+        return await self._handle_active_member(member, message, intent_result)
     
     async def _start_onboarding(self, phone: str, name: str) -> Dict:
         """
@@ -109,6 +111,8 @@ class MessageHandler:
             return await self.onboarding_flow.handle_step(conv_state, member, message)
         elif flow == "booking":
             return await self.booking_flow.handle_step(conv_state, member, message)
+        elif flow == "cancel_booking":
+            return self._cancel_selected_booking(member, message.get("content", ""), conv_state.flow_data or {})
         elif flow == "checkin":
             return await self._handle_checkin_flow(conv_state, member, message)
         elif flow == "escalated":
@@ -122,21 +126,21 @@ class MessageHandler:
     async def _handle_active_member(
         self,
         member,
-        message: Dict
+        message: Dict,
+        intent_result: dict | None = None
     ) -> Optional[Union[str, Dict]]:
         """Handle message from active member (not in any flow)."""
         content = message.get("content", "").strip()
         content_lower = content.lower()
         
-        # Check for button responses first
-        if content.startswith("goal_") or content.startswith("diet_"):
-            return await self.onboarding_flow.resume(member, message)
-        
-        # Classify intent using AI Engine
-        intent_result = await ai_engine.classify_intent(content, is_new_user=False)
+        response = await self.handle_command(member, content_lower)
+        if response is not None:
+            return response
+
+        if intent_result is None:
+            intent_result = await ai_engine.classify_intent(content, is_new_user=False)
         intent = intent_result.get("intent", Intent.GENERAL)
         confidence = intent_result.get("confidence", 0.5)
-        entities = intent_result.get("entities", {})
         
         logger.info(f"🧠 Intent: {intent.value} (confidence: {confidence:.2f})")
         
@@ -186,6 +190,31 @@ class MessageHandler:
         else:
             return self._get_help_message(member)
     
+    async def handle_command(self, member, command: str):
+        """Handle commands deterministically across chat and WhatsApp."""
+        if command == "help":
+            return self._get_help_message(member)
+        if command in {"classes", "book", "book class"}:
+            return await self.booking_flow.start(member)
+        if command in {"cancel", "cancel booking"}:
+            return await self._handle_cancel_booking(member)
+        if command == "my bookings":
+            bookings = self.booking_service.get_member_bookings(member)
+            return self.booking_service.format_member_bookings(bookings)
+        if command in {"done", "✅"}:
+            self.member_service.record_activity(member)
+            return f"✅ Workout logged! Current streak: {member.streak_days} day(s)."
+        if command in {"streak", "progress", "stats"}:
+            return await self._handle_progress(member)
+        if command == "checkin":
+            self.member_service.set_conversation_state(member.phone, "checkin", "weight", {})
+            return "What's your current weight in kg? Reply with a number, such as 72.5."
+        if command == "workout":
+            return await self._handle_get_workout(member)
+        if command == "diet":
+            return await self._handle_get_diet(member)
+        return None
+
     async def _handle_greeting(self, member) -> str:
         """Handle greeting messages."""
         streak_msg = ""
@@ -205,102 +234,23 @@ Or just tell me what you need!{streak_msg}"""
     
     async def _handle_faq(self, member, content: str) -> str:
         """Handle FAQ questions (price, location, hours)."""
-        content_lower = content.lower()
-        
-        if any(w in content_lower for w in ["price", "cost", "fee", "how much", "membership"]):
-            return f"""💰 *Membership Pricing*
+        content_lower = content.casefold()
+        topics = (
+            (("price", "pricing", "cost", "fee", "how much", "membership"), "Membership pricing", settings.gym_pricing),
+            (("location", "address", "where"), "Gym address", settings.gym_address),
+            (("hours", "timing", "open", "close"), "Gym hours", settings.gym_hours),
+            (("facilities", "equipment", "amenities"), "Facilities", settings.gym_facilities),
+        )
+        for keywords, title, details in topics:
+            if any(word in content_lower for word in keywords) and details:
+                return f"*{title}*\n\n{details}"
+        contact = f" at {settings.gym_phone}" if settings.gym_phone else ""
+        return f"Please check with the front desk{contact} for current information."
 
-{settings.gym_name} offers flexible plans:
-
-• *Monthly*: ₹2,999/month
-• *Quarterly*: ₹7,999 (Save 11%)
-• *Annual*: ₹24,999 (Save 30%)
-
-All plans include:
-✅ Full gym access
-✅ Group classes
-✅ Locker facility
-✅ Personal trainer consultation
-
-Reply *join* to start your fitness journey! 🏋️"""
-        
-        elif any(w in content_lower for w in ["location", "where", "address", "directions"]):
-            return f"""📍 *{settings.gym_name} Location*
-
-123 Fitness Street
-Near Central Mall, 2nd Floor
-Bangalore - 560001
-
-📞 Contact: {settings.gym_phone}
-
-🚗 Parking available in basement
-🚇 Nearest metro: Central Station (5 min walk)
-
-See you there! 💪"""
-        
-        elif any(w in content_lower for w in ["hours", "timing", "open", "close", "when"]):
-            return f"""⏰ *{settings.gym_name} Hours*
-
-*Monday - Saturday*
-🌅 Morning: 5:00 AM - 11:00 AM
-🌆 Evening: 4:00 PM - 10:00 PM
-
-*Sunday*
-🌅 Morning: 6:00 AM - 12:00 PM
-(Evening closed)
-
-*Holidays*
-⚠️ Check our notice board for holiday hours
-
-Best time to avoid crowds: 📊
-• Mornings: 6-7 AM
-• Evenings: 8-9 PM"""
-        
-        elif any(w in content_lower for w in ["facilities", "equipment", "amenities"]):
-            return f"""🏋️ *{settings.gym_name} Facilities*
-
-💪 *Strength Zone*
-- Free weights (2-50 kg)
-- Cable machines
-- Power racks
-
-🏃 *Cardio Zone*
-- Treadmills
-- Cross trainers
-- Spin bikes
-
-🧘 *Studios*
-- Yoga studio
-- Aerobics hall
-- CrossFit area
-
-*Amenities*
-🚿 Showers & lockers
-💧 RO water
-🧴 Towel service
-🅿️ Free parking"""
-        
-        else:
-            return f"""❓ *How can I help?*
-
-Here's what I can tell you about {settings.gym_name}:
-
-💰 *pricing* - Membership costs
-📍 *location* - How to find us  
-⏰ *hours* - Opening times
-🏋️ *facilities* - What we offer
-
-Just ask! 😊"""
-    
     async def _handle_get_workout(self, member) -> str:
         """Get today's workout for member."""
-        workout = self.workout_service.get_todays_workout(member)
-        
-        if workout:
-            return self.workout_service.format_workout_for_whatsapp(workout)
-        
-        # No workout plan - generate one
-        plan = await self.workout_service.generate_plan(member, week_number=1)
+        if not self.workout_service.get_current_plan(member.id):
+            await self.workout_service.generate_plan(member, week_number=1)
         workout = self.workout_service.get_todays_workout(member)
         return self.workout_service.format_workout_for_whatsapp(workout)
     
@@ -320,24 +270,60 @@ Just ask! 😊"""
         summary = self.workout_service.get_progress_summary(member)
         return self.workout_service.format_progress_for_whatsapp(member, summary)
     
-    async def _handle_cancel_booking(self, member) -> str:
-        """Show bookings to cancel."""
-        bookings = self.booking_service.get_member_bookings(member)
-        
+    async def _handle_cancel_booking(self, member):
+        """Offer a specific reservation to cancel."""
+        bookings = self.booking_service.get_member_bookings(member)[:10]
         if not bookings:
-            return "You don't have any upcoming bookings to cancel.\n\nSend *classes* to view the schedule!"
-        
-        return self.booking_service.format_member_bookings(bookings)
-    
+            return "You don't have any upcoming bookings to cancel. Send *classes* to view the schedule."
+
+        self.member_service.set_conversation_state(
+            member.phone, "cancel_booking", "select", {"bookings": bookings}
+        )
+        return {
+            "type": "list",
+            "body": "Select a booking to cancel. Send *back* to keep your reservations.",
+            "button_text": "Your bookings",
+            "sections": [{"title": "Upcoming bookings", "rows": [
+                {
+                    "id": f"cancel_{booking['booking_id']}",
+                    "title": booking["class_name"][:24],
+                    "description": f"{gym_time(datetime.fromisoformat(booking['scheduled_at'])):%a %d %b, %I:%M %p}",
+                }
+                for booking in bookings
+            ]}],
+        }
+
+    def _cancel_selected_booking(self, member, content: str, flow_data: dict) -> str:
+        command = content.strip().casefold()
+        if command in {"back", "exit", "no"}:
+            self.member_service.clear_conversation_state(member.phone)
+            return "Cancellation closed. Your reservations are unchanged."
+
+        matches = [b for b in flow_data.get("bookings", []) if (
+            command == f"cancel_{b['booking_id']}" or command == b["class_name"].casefold()
+        )]
+        if len(matches) != 1:
+            return "Select a booking from the list, or send *back* to return."
+        result = self.booking_service.cancel_booking(member, booking_id=UUID(matches[0]["booking_id"]))
+        self.member_service.clear_conversation_state(member.phone)
+        if not result["success"]:
+            return f"Couldn't cancel the booking: {result['error']}."
+        return f"✅ Booking cancelled for *{matches[0]['class_name']}*."
+
     async def _handle_checkin_flow(self, conv_state, member, message) -> Union[str, Dict]:
         """Handle weekly check-in flow."""
         step = conv_state.current_step
         content = message.get("content", "").strip()
-        flow_data = conv_state.flow_data or {}
-        
+        flow_data = dict(conv_state.flow_data or {})
+        if content.casefold() in {"back", "exit", "cancel"}:
+            self.member_service.clear_conversation_state(member.phone)
+            return "Check-in closed. Send *checkin* to start again."
+
         if step == "weight":
             try:
                 weight = float(content.replace("kg", "").strip())
+                if not 30 <= weight <= 250:
+                    raise ValueError("Invalid weight")
                 flow_data["weight"] = weight
                 self.member_service.set_conversation_state(
                     member.phone, "checkin", "energy", flow_data
@@ -355,14 +341,13 @@ Just ask! 😊"""
                 return "Please enter your weight as a number (e.g., 72.5 or 72.5kg)"
         
         elif step == "energy":
-            if content.startswith("energy_"):
-                energy = int(content.split("_")[1])
-            else:
-                try:
-                    energy = int(content)
-                except ValueError:
-                    return "Please select an energy level or type a number 1-5"
-            
+            try:
+                energy = int(content.removeprefix("energy_"))
+                if not 1 <= energy <= 5:
+                    raise ValueError("Invalid energy level")
+            except ValueError:
+                return "Please select an energy level or type a number 1–5."
+
             flow_data["energy"] = energy
             self.member_service.set_conversation_state(
                 member.phone, "checkin", "compliance", flow_data
@@ -378,10 +363,10 @@ Just ask! 😊"""
             }
         
         elif step == "compliance":
-            if content.startswith("diet_"):
-                compliance = content.replace("diet_", "")
-            else:
-                compliance = "mostly"
+            compliance = content.casefold().removeprefix("diet_")
+            compliance = {"fully": "full", "struggled": "poor"}.get(compliance, compliance)
+            if compliance not in {"full", "mostly", "poor"}:
+                return "Choose fully, mostly, or struggled using the buttons."
             
             # Record check-in
             self.workout_service.record_checkin(
@@ -399,9 +384,7 @@ Just ask! 😊"""
             
             return f"""✅ *Check-in Complete!*
 
-{self.workout_service.format_progress_for_whatsapp(member, summary)}
-
-Your plan has been updated based on your progress!"""
+{self.workout_service.format_progress_for_whatsapp(member, summary)}"""
         
         return "Something went wrong. Let's start over. Reply *checkin* when ready."
     
@@ -416,6 +399,7 @@ Your plan has been updated based on your progress!"""
 🔥 *streak* - Check your streak
 ✅ *done* - Log completed workout
 📝 *checkin* - Weekly check-in
+📋 *my bookings* - See upcoming reservations
 ❌ *cancel* - Cancel a booking
 
 *Quick FAQs:*

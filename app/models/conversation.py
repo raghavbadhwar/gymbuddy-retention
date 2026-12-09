@@ -7,6 +7,7 @@ from datetime import datetime
 import uuid
 
 from app.database import Base
+from app.db_types import GUID
 
 
 class Conversation(Base):
@@ -14,7 +15,7 @@ class Conversation(Base):
     __tablename__ = "conversations"
     
     id = Column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
-    member_id = Column(String(36), ForeignKey("members.id"), nullable=False, index=True)
+    member_id = Column(GUID(), ForeignKey("members.id"), nullable=False, index=True)
     
     # Message details
     role = Column(String(20), nullable=False)  # 'user' or 'assistant'
@@ -36,7 +37,7 @@ class MemberPreferences(Base):
     __tablename__ = "member_preferences"
     
     id = Column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
-    member_id = Column(String(36), ForeignKey("members.id"), nullable=False, unique=True)
+    member_id = Column(GUID(), ForeignKey("members.id"), nullable=False, unique=True)
     
     # Learned preferences
     preferred_workout_time = Column(String(20), nullable=True)  # morning, evening

@@ -7,7 +7,7 @@ Handles:
 - Booking confirmation
 - Double-booking prevention feedback
 """
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from typing import Dict, Any, Optional, Union
 from uuid import UUID
 from sqlalchemy.orm import Session
@@ -18,6 +18,7 @@ from app.services.member_service import MemberService
 from app.services.booking_service import BookingService
 from app.services.ai_engine import ai_engine
 from app.models.booking import Class
+from app.clock import gym_time, gym_wall_time, utc_naive
 
 
 class BookingFlow:
@@ -54,7 +55,8 @@ class BookingFlow:
                 # Try to find matching class
                 matching_class = self._find_matching_class(
                     class_name=parsed.get("class_name"),
-                    booking_time=parsed.get("booking_time")
+                    booking_time=parsed.get("booking_time"),
+                    booking_date=parsed.get("booking_date")
                 )
                 
                 if matching_class:
@@ -76,7 +78,8 @@ class BookingFlow:
     def _find_matching_class(
         self,
         class_name: str = None,
-        booking_time: datetime = None
+        booking_time: datetime = None,
+        booking_date: date | None = None,
     ) -> Optional[Class]:
         """Find a class matching the parsed criteria."""
         query = self.db.query(Class).filter(
@@ -86,6 +89,9 @@ class BookingFlow:
             )
         )
         
+        if not any((class_name, booking_time, booking_date)):
+            return None
+
         # Filter by time if provided
         if booking_time:
             # Allow 30 minute window
@@ -95,6 +101,13 @@ class BookingFlow:
                 Class.scheduled_at.between(time_start, time_end)
             )
         
+        if booking_date:
+            start = gym_wall_time(datetime.combine(booking_date, datetime.min.time()))
+            query = query.filter(
+                Class.scheduled_at >= utc_naive(start),
+                Class.scheduled_at < utc_naive(start + timedelta(days=1)),
+            )
+
         # Filter by class type/name if provided
         if class_name:
             query = query.filter(
@@ -130,37 +143,26 @@ class BookingFlow:
         similar_classes = query.order_by(Class.scheduled_at).limit(5).all()
         
         if similar_classes:
-            # Store classes for selection
-            self.member_service.set_conversation_state(
-                phone=member.phone,
-                flow=self.FLOW_NAME,
-                step="select_class",
-                data={"classes": [str(c.id) for c in similar_classes]}
+            description = " ".join(part for part in (class_name, time_desc) if part)
+            return self._class_menu(
+                member, similar_classes,
+                f"No exact match for {description or 'that request'}. Select a similar class.",
             )
-            
-            lines = [f"🤔 I couldn't find an exact match for *{class_name}* {time_desc}."]
-            lines.append("Here are some similar options:\n")
-            
-            for c in similar_classes:
-                time_str = c.scheduled_at.strftime("%a %I:%M %p").lstrip("0")
-                slots = c.available_slots
-                status = f"✅ {slots} spots" if slots > 0 else "⏳ Waitlist"
-                lines.append(f"• *{c.name}* - {time_str} ({status})")
-            
-            lines.append("\nReply with the class name to book!")
-            return "\n".join(lines)
-        
+
         # No similar classes found
         return f"😕 I couldn't find any {class_name} classes scheduled. Would you like to see all available classes? Reply *classes* to view the schedule."
     
     async def _show_class_list(self, member) -> Union[str, Dict]:
         """Show list of available classes."""
-        # Get upcoming classes
         classes = self.booking_service.get_upcoming_classes(days=3)
-        
         if not classes:
+            self.member_service.clear_conversation_state(member.phone)
             return "No classes scheduled for the next few days. Check back later! 📅"
-        
+        return self._class_menu(
+            member, classes, "Select a class to check availability and confirm your booking."
+        )
+
+    def _class_menu(self, member, classes: list[Class], body: str) -> dict:
         # Set conversation state
         self.member_service.set_conversation_state(
             phone=member.phone,
@@ -175,7 +177,7 @@ class BookingFlow:
         current_rows = []
         
         for c in classes[:10]:  # Max 10 classes in list
-            class_date = c.scheduled_at.date()
+            class_date = gym_time(c.scheduled_at).date()
             
             if class_date != current_date:
                 if current_rows:
@@ -186,7 +188,7 @@ class BookingFlow:
                 current_date = class_date
                 current_rows = []
             
-            time_str = c.scheduled_at.strftime("%I:%M %p").lstrip("0")
+            time_str = gym_time(c.scheduled_at).strftime("%I:%M %p").lstrip("0")
             slots = c.available_slots
             status = f"✅ {slots} spots" if slots > 0 else "⏳ Waitlist"
             
@@ -206,15 +208,14 @@ class BookingFlow:
         return {
             "type": "list",
             "header": "📅 Class Schedule",
-            "body": "Select a class to book. I'll save your spot and remind you!\n\nTap the button below to see available classes.",
+            "body": body,
             "button_text": "View Classes",
             "sections": sections,
-            "footer": "Showing next 3 days"
         }
     
     def _get_confirmation_message(self, gym_class: Class) -> Dict:
         """Get confirmation message for a class."""
-        time_str = gym_class.scheduled_at.strftime("%A, %B %d at %I:%M %p").lstrip("0")
+        time_str = gym_time(gym_class.scheduled_at).strftime("%A, %B %d at %I:%M %p").lstrip("0")
         slots = gym_class.available_slots
         
         if slots > 0:
@@ -236,7 +237,7 @@ class BookingFlow:
 
 *Confirm booking?*""",
             "buttons": [
-                {"id": "book_confirm", "title": "Book Now ✅"},
+                {"id": f"book_confirm_{gym_class.id}", "title": "Book Now ✅"},
                 {"id": "book_cancel", "title": "Cancel ❌"}
             ]
         }
@@ -254,7 +255,7 @@ class BookingFlow:
         content = message.get("content", "").strip()
         flow_data = conv_state.flow_data or {}
         
-        logger.info(f"Booking step: {step}, content: {content}")
+        logger.debug("Booking step: {}", step)
         
         if step == "select_class":
             return await self._handle_class_selection(member, content, flow_data)
@@ -273,50 +274,29 @@ class BookingFlow:
         flow_data: dict
     ) -> Union[str, Dict]:
         """Handle class selection from list or natural language."""
-        class_id = None
-        
-        # Check if it's a list reply with class ID
+        if content.casefold() in {"exit", "cancel", "back"}:
+            self.member_service.clear_conversation_state(member.phone)
+            return "Booking selection closed. Send *classes* to start again."
+
+        offered_ids = flow_data.get("classes", [])
+        offered = [self.booking_service.get_class(UUID(class_id)) for class_id in offered_ids]
+        available = [c for c in offered if c and not c.is_cancelled and c.scheduled_at > datetime.utcnow()]
         if content.startswith("class_"):
-            class_id = content.replace("class_", "")
-        
-        # Try to find class by name/time in content
-        if not class_id:
-            classes = self.booking_service.get_upcoming_classes(days=3)
-            content_lower = content.lower()
-            
-            for c in classes:
-                if c.name.lower() in content_lower:
-                    class_id = str(c.id)
-                    break
-                time_str = c.scheduled_at.strftime("%I:%M").lstrip("0").lower()
-                if time_str in content_lower:
-                    class_id = str(c.id)
-                    break
-        
-        if not class_id:
-            # Couldn't identify class, try AI parsing
-            parsed = await ai_engine.parse_booking_details(content)
-            if parsed.get("parsed_successfully"):
-                matching_class = self._find_matching_class(
-                    class_name=parsed.get("class_name"),
-                    booking_time=parsed.get("booking_time")
-                )
-                if matching_class:
-                    class_id = str(matching_class.id)
-        
-        if not class_id:
-            # Still couldn't find, show list again
+            requested = content.removeprefix("class_")
+            matches = [c for c in available if str(c.id) == requested]
+        else:
+            query = content.casefold()
+            matches = [c for c in available if query == c.name.casefold()]
+
+        if len(matches) != 1:
             return await self._show_class_list(member)
-        
-        # Get class details
-        gym_class = self.booking_service.get_class(UUID(class_id))
-        if not gym_class:
-            return "Couldn't find that class. Let me show you the schedule again."
-        
+
+        gym_class = matches[0]
+        class_id = str(gym_class.id)
+
         # Store selected class and ask for confirmation
-        flow_data["selected_class_id"] = class_id
         self.member_service.set_conversation_state(
-            member.phone, self.FLOW_NAME, "confirm", flow_data
+            member.phone, self.FLOW_NAME, "confirm", {**flow_data, "selected_class_id": class_id}
         )
         
         return self._get_confirmation_message(gym_class)
@@ -331,18 +311,19 @@ class BookingFlow:
         content_lower = content.lower()
         
         # Check for cancel
-        if "cancel" in content_lower or "no" in content_lower or "book_cancel" in content:
+        if content_lower in {"cancel", "no", "book_cancel", "exit", "back"}:
             self.member_service.clear_conversation_state(member.phone)
             return "No problem! Let me know when you want to book a class. 📅"
         
-        # Confirm booking
-        if "confirm" in content_lower or "yes" in content_lower or "book_confirm" in content or "book" in content:
-            class_id = flow_data.get("selected_class_id")
-            
-            if not class_id:
-                self.member_service.clear_conversation_state(member.phone)
-                return "Something went wrong. Please try booking again."
-            
+        class_id = flow_data.get("selected_class_id")
+        if not class_id:
+            self.member_service.clear_conversation_state(member.phone)
+            return "This booking selection has expired. Send *classes* to start again."
+
+        if content_lower.startswith("book_confirm_") and content_lower != f"book_confirm_{class_id}":
+            return "That confirmation belongs to another class. Use the latest booking prompt."
+
+        if content_lower in {"confirm", "yes", "book_confirm", "book", "book now", f"book_confirm_{class_id}"}:
             # Make the booking
             result = self.booking_service.book_class(member, UUID(class_id))
             
@@ -368,7 +349,7 @@ Reply *classes* to see other options."""
             "type": "buttons",
             "body": "Would you like to confirm this booking?",
             "buttons": [
-                {"id": "book_confirm", "title": "Yes, Book ✅"},
+                {"id": f"book_confirm_{class_id}", "title": "Yes, Book ✅"},
                 {"id": "book_cancel", "title": "No, Cancel ❌"}
             ]
         }

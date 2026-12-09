@@ -5,9 +5,6 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>GymBuddy - AI-Powered Gym Assistant | Demo</title>
     <meta name="description" content="WhatsApp-first AI-powered gym member retention platform for Indian fitness centers">
-    <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="styles.css">
 </head>
 <body>
@@ -26,13 +23,12 @@
                 <a href="#features">Features</a>
                 <a href="#demo">Demo</a>
                 <a href="#api">API</a>
-                <a href="#pricing">Pricing</a>
             </div>
             <div class="nav-actions">
-                <button class="btn-status" id="statusBtn">
+                <span class="btn-status" id="statusBtn" role="status">
                     <span class="status-dot"></span>
-                    Checking...
-                </button>
+                    Checking API…
+                </span>
             </div>
         </div>
     </nav>
@@ -51,12 +47,12 @@
             </h1>
             <p class="hero-description">
                 GymBuddy is a WhatsApp-first AI assistant that handles class bookings, 
-                personalized workout & diet plans, and proactive member engagement — 
+                workout and meal plans, and member check-ins —
                 built specifically for Indian fitness centers.
             </p>
             <div class="hero-cta">
-                <button class="btn-primary" onclick="openSimulator()">
-                    <span>Try Live Demo</span>
+                <button class="btn-primary" onclick="focusChat()">
+                    <span>Try the Demo</span>
                     <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                         <path d="M5 12h14M12 5l7 7-7 7"/>
                     </svg>
@@ -65,48 +61,33 @@
                     <span>View API Docs</span>
                 </button>
             </div>
-            <div class="hero-stats">
-                <div class="stat">
-                    <span class="stat-value">97%</span>
-                    <span class="stat-label">Message Accuracy</span>
-                </div>
-                <div class="stat-divider"></div>
-                <div class="stat">
-                    <span class="stat-value">&lt;2s</span>
-                    <span class="stat-label">Response Time</span>
-                </div>
-                <div class="stat-divider"></div>
-                <div class="stat">
-                    <span class="stat-value">24/7</span>
-                    <span class="stat-label">Availability</span>
-                </div>
-            </div>
         </div>
         <div class="hero-visual">
             <div class="phone-mockup">
                 <div class="phone-notch"></div>
                 <div class="phone-screen">
                     <div class="whatsapp-header">
-                        <div class="wa-back">←</div>
+
                         <div class="wa-avatar">🏋️</div>
                         <div class="wa-info">
                             <div class="wa-name">GymBuddy</div>
-                            <div class="wa-status">online</div>
+                            <div class="wa-status">Local demo</div>
                         </div>
                     </div>
-                    <div class="chat-container" id="chatContainer">
+                    <div class="chat-container" id="chatContainer" role="log" aria-label="GymBuddy chat" aria-live="polite">
                         <!-- Messages will be added here -->
                     </div>
-                    <div class="chat-input-area">
-                        <input type="text" id="chatInput" placeholder="Type a message..." onkeypress="handleKeyPress(event)">
-                        <button class="send-btn" onclick="sendMessage()">
+                    <form class="chat-input-area" id="chatForm">
+                        <input type="text" id="chatInput" aria-label="Message" placeholder="Type a message…" maxlength="4096" autocomplete="off" required>
+                        <button class="send-btn" type="submit" aria-label="Send message">
                             <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor">
                                 <path d="M2.01 21L23 12 2.01 3 2 10l15 2-15 2z"/>
                             </svg>
                         </button>
-                    </div>
+                    </form>
                 </div>
             </div>
+            <button class="btn-secondary profile-button" type="button" onclick="openProfile()">Set up demo profile</button>
         </div>
     </section>
 
@@ -121,22 +102,22 @@
             <div class="feature-card">
                 <div class="feature-icon">🤖</div>
                 <h3>AI-Powered Conversations</h3>
-                <p>Natural language understanding powered by Google Gemini. Handles greetings, FAQs, bookings, and complex queries intelligently.</p>
+                <p>Natural language understanding with OpenAI or Gemini. Handles greetings, FAQs, bookings, and complex queries intelligently.</p>
             </div>
             <div class="feature-card featured">
                 <div class="feature-icon">📅</div>
                 <h3>Smart Class Booking</h3>
-                <p>Book classes, manage waitlists, send reminders, and handle cancellations — all via WhatsApp with interactive buttons.</p>
+                <p>Book classes, manage waitlists, and handle cancellations — all via WhatsApp with interactive buttons.</p>
             </div>
             <div class="feature-card">
                 <div class="feature-icon">💪</div>
                 <h3>Personalized Workout Plans</h3>
-                <p>AI generates custom workout routines based on member goals, fitness level, and preferences. Weekly adaptations included.</p>
+                <p>AI generates custom workout routines based on member goals, fitness level, and preferences. </p>
             </div>
             <div class="feature-card">
                 <div class="feature-icon">🥗</div>
                 <h3>Diet Plans & Nutrition</h3>
-                <p>Indian cuisine-friendly meal plans. Veg/Non-veg options. Macro tracking with easy WhatsApp commands.</p>
+                <p>Indian cuisine-friendly meal plans. Veg/Non-veg options. View meals and nutrition targets in chat.</p>
             </div>
             <div class="feature-card">
                 <div class="feature-icon">📊</div>
@@ -146,7 +127,7 @@
             <div class="feature-card">
                 <div class="feature-icon">🔔</div>
                 <h3>Smart Engagement</h3>
-                <p>State machine identifies at-risk members. Proactive messages to re-engage before they churn.</p>
+                <p>Staff can check member engagement and view upcoming membership expiries.</p>
             </div>
         </div>
     </section>
@@ -159,48 +140,48 @@
             <p>Try these commands in the chat simulator above</p>
         </div>
         <div class="commands-grid">
-            <div class="command-card" onclick="simulateCommand('hi')">
+            <button type="button" class="command-card" onclick="simulateCommand('hi')">
                 <span class="cmd-icon">👋</span>
                 <div class="cmd-info">
                     <span class="cmd-text">hi / hello</span>
                     <span class="cmd-desc">Get greeting with options</span>
                 </div>
-            </div>
-            <div class="command-card" onclick="simulateCommand('workout')">
+            </button>
+            <button type="button" class="command-card" onclick="simulateCommand('workout')">
                 <span class="cmd-icon">🏃</span>
                 <div class="cmd-info">
                     <span class="cmd-text">workout</span>
                     <span class="cmd-desc">Get today's workout plan</span>
                 </div>
-            </div>
-            <div class="command-card" onclick="simulateCommand('diet')">
+            </button>
+            <button type="button" class="command-card" onclick="simulateCommand('diet')">
                 <span class="cmd-icon">🥗</span>
                 <div class="cmd-info">
                     <span class="cmd-text">diet</span>
                     <span class="cmd-desc">View personalized meal plan</span>
                 </div>
-            </div>
-            <div class="command-card" onclick="simulateCommand('book class')">
+            </button>
+            <button type="button" class="command-card" onclick="simulateCommand('book class')">
                 <span class="cmd-icon">📅</span>
                 <div class="cmd-info">
                     <span class="cmd-text">book class</span>
                     <span class="cmd-desc">Book a gym class</span>
                 </div>
-            </div>
-            <div class="command-card" onclick="simulateCommand('progress')">
+            </button>
+            <button type="button" class="command-card" onclick="simulateCommand('progress')">
                 <span class="cmd-icon">📈</span>
                 <div class="cmd-info">
                     <span class="cmd-text">progress</span>
                     <span class="cmd-desc">Check your stats</span>
                 </div>
-            </div>
-            <div class="command-card" onclick="simulateCommand('help')">
+            </button>
+            <button type="button" class="command-card" onclick="simulateCommand('help')">
                 <span class="cmd-icon">❓</span>
                 <div class="cmd-info">
                     <span class="cmd-text">help</span>
                     <span class="cmd-desc">Show all commands</span>
                 </div>
-            </div>
+            </button>
         </div>
     </section>
 
@@ -250,74 +231,6 @@
         </div>
     </section>
 
-    <!-- Pricing Section -->
-    <section class="pricing-section" id="pricing">
-        <div class="section-header">
-            <span class="section-tag">Pricing</span>
-            <h2>Simple, Transparent Pricing</h2>
-            <p>Choose the plan that fits your gym's size</p>
-        </div>
-        <div class="pricing-grid">
-            <div class="pricing-card">
-                <div class="pricing-header">
-                    <h3>Starter</h3>
-                    <div class="price">
-                        <span class="currency">₹</span>
-                        <span class="amount">4,999</span>
-                        <span class="period">/month</span>
-                    </div>
-                </div>
-                <ul class="pricing-features">
-                    <li>✓ Up to 200 members</li>
-                    <li>✓ WhatsApp integration</li>
-                    <li>✓ Basic AI responses</li>
-                    <li>✓ Class booking</li>
-                    <li>✓ Email support</li>
-                </ul>
-                <button class="btn-secondary">Get Started</button>
-            </div>
-            <div class="pricing-card featured">
-                <div class="popular-badge">Most Popular</div>
-                <div class="pricing-header">
-                    <h3>Growth</h3>
-                    <div class="price">
-                        <span class="currency">₹</span>
-                        <span class="amount">9,999</span>
-                        <span class="period">/month</span>
-                    </div>
-                </div>
-                <ul class="pricing-features">
-                    <li>✓ Up to 500 members</li>
-                    <li>✓ Everything in Starter</li>
-                    <li>✓ Custom AI training</li>
-                    <li>✓ Workout & Diet plans</li>
-                    <li>✓ Analytics dashboard</li>
-                    <li>✓ Priority support</li>
-                </ul>
-                <button class="btn-primary">Get Started</button>
-            </div>
-            <div class="pricing-card">
-                <div class="pricing-header">
-                    <h3>Enterprise</h3>
-                    <div class="price">
-                        <span class="currency">₹</span>
-                        <span class="amount">24,999</span>
-                        <span class="period">/month</span>
-                    </div>
-                </div>
-                <ul class="pricing-features">
-                    <li>✓ Unlimited members</li>
-                    <li>✓ Everything in Growth</li>
-                    <li>✓ Multi-branch support</li>
-                    <li>✓ Custom integrations</li>
-                    <li>✓ Dedicated account manager</li>
-                    <li>✓ SLA guarantee</li>
-                </ul>
-                <button class="btn-secondary">Contact Sales</button>
-            </div>
-        </div>
-    </section>
-
     <!-- Footer -->
     <footer class="footer">
         <div class="footer-content">
@@ -335,20 +248,35 @@
         </div>
     </footer>
 
-    <!-- Chat Simulator Modal -->
-    <div class="modal" id="simulatorModal">
-        <div class="modal-content">
-            <button class="modal-close" onclick="closeSimulator()">×</button>
-            <h2>WhatsApp Simulator</h2>
-            <p>Send a test message to GymBuddy</p>
-            <div class="simulator-form">
-                <input type="text" id="testPhone" placeholder="+919876543210" value="+919876543210">
-                <input type="text" id="testMessage" placeholder="Type your message...">
-                <button class="btn-primary" onclick="sendTestMessage()">Send via API</button>
+    <dialog class="profile-dialog" id="profileDialog" aria-labelledby="profileTitle">
+        <form class="simulator-form" id="profileForm">
+            <h2 id="profileTitle">Demo profile</h2>
+            <p>Use example details to try workout and meal plans.</p>
+            <label>Name <input name="name" required minlength="2" maxlength="100" value="Demo Member"></label>
+            <label><span id="goalLabel">Goal</span>
+                <select name="primary_goal" aria-labelledby="goalLabel">
+                    <option value="general_fitness">General fitness</option>
+                    <option value="weight_loss">Weight loss</option>
+                    <option value="muscle_gain">Muscle gain</option>
+                </select>
+            </label>
+            <label><span id="dietLabel">Diet</span>
+                <select name="dietary_preference" aria-labelledby="dietLabel">
+                    <option value="veg">Vegetarian</option>
+                    <option value="non_veg">Non-vegetarian</option>
+                    <option value="eggetarian">Eggetarian</option>
+                    <option value="vegan">Vegan</option>
+                </select>
+            </label>
+            <label>Current weight (kg) <input type="number" name="current_weight_kg" required min="30" max="250" step="0.1" value="70"></label>
+            <label>Target weight (kg) <input type="number" name="target_weight_kg" required min="30" max="250" step="0.1" value="70"></label>
+            <p id="profileStatus" role="status"></p>
+            <div class="profile-actions">
+                <button class="btn-secondary" type="button" onclick="closeProfile()">Cancel</button>
+                <button class="btn-primary" type="submit">Save profile</button>
             </div>
-            <div class="simulator-response" id="simulatorResponse"></div>
-        </div>
-    </div>
+        </form>
+    </dialog>
 
     <script src="script.js"></script>
 </body>

@@ -9,6 +9,7 @@ from datetime import datetime, date
 from uuid import UUID
 
 from app.database import get_db
+from app.models.booking import ClassIntensity
 from app.services.member_service import MemberService
 from app.services.booking_service import BookingService
 
@@ -19,19 +20,19 @@ router = APIRouter(prefix="/api/v1/classes", tags=["Classes"])
 
 class ClassCreate(BaseModel):
     name: str = Field(..., min_length=2, max_length=100)
-    class_type: str = Field(..., description="yoga, hiit, spin, strength, dance, etc.")
-    trainer_name: str
+    class_type: str = Field(..., min_length=1, max_length=50, description="yoga, hiit, spin, strength, dance, etc.")
+    trainer_name: str = Field(min_length=1, max_length=100)
     scheduled_at: datetime
-    duration_mins: int = 45
-    capacity: int = 20
-    room: Optional[str] = None
-    intensity: str = "medium"
-    goal_tags: Optional[List[str]] = []
+    duration_mins: int = Field(45, ge=1, le=1440)
+    capacity: int = Field(20, ge=1)
+    room: Optional[str] = Field(None, max_length=50)
+    intensity: ClassIntensity = ClassIntensity.MEDIUM
+    goal_tags: Optional[List[str]] = Field(default_factory=list)
 
 
 class BookingCreate(BaseModel):
     member_phone: str
-    class_id: str
+    class_id: UUID
 
 
 class BookingCancel(BaseModel):
@@ -57,18 +58,17 @@ def create_class(class_data: ClassCreate, db: Session = Depends(get_db)):
 
 @router.get("/")
 def list_classes(
-    date_str: Optional[str] = Query(None, alias="date", description="Date in YYYY-MM-DD format"),
-    days: int = Query(7, description="Number of days to fetch (if no date specified)"),
+    target_date: Optional[date] = Query(None, alias="date", description="Date in YYYY-MM-DD format"),
+    days: int = Query(7, ge=1, le=90, description="Number of days to fetch (if no date specified)"),
     class_type: Optional[str] = None,
     db: Session = Depends(get_db)
 ):
     """List upcoming classes."""
     service = BookingService(db)
     
-    if date_str:
-        target_date = datetime.strptime(date_str, "%Y-%m-%d").date()
-        classes = service.get_classes_for_date(target_date)
-        formatted = service.format_classes_for_whatsapp(classes, date_str)
+    if target_date:
+        classes = service.get_classes_for_date(target_date, class_type=class_type)
+        formatted = service.format_classes_for_whatsapp(classes, target_date.isoformat())
     else:
         classes = service.get_upcoming_classes(days=days, class_type=class_type)
         formatted = service.format_classes_for_whatsapp(classes)
@@ -98,11 +98,11 @@ def list_classes(
 
 
 @router.get("/{class_id}")
-def get_class(class_id: str, db: Session = Depends(get_db)):
+def get_class(class_id: UUID, db: Session = Depends(get_db)):
     """Get class details."""
     service = BookingService(db)
     
-    gym_class = service.get_class(UUID(class_id))
+    gym_class = service.get_class(class_id)
     if not gym_class:
         raise HTTPException(status_code=404, detail="Class not found")
     
@@ -126,11 +126,11 @@ def get_class(class_id: str, db: Session = Depends(get_db)):
 
 
 @router.delete("/{class_id}")
-def cancel_class(class_id: str, reason: Optional[str] = None, db: Session = Depends(get_db)):
+def cancel_class(class_id: UUID, reason: Optional[str] = Query(None, max_length=200), db: Session = Depends(get_db)):
     """Cancel a class."""
     service = BookingService(db)
     
-    gym_class = service.cancel_class(UUID(class_id), reason=reason)
+    gym_class = service.cancel_class(class_id, reason=reason)
     if not gym_class:
         raise HTTPException(status_code=404, detail="Class not found")
     
@@ -149,7 +149,7 @@ def book_class(booking: BookingCreate, db: Session = Depends(get_db)):
     if not member:
         raise HTTPException(status_code=404, detail="Member not found")
     
-    result = booking_service.book_class(member, UUID(booking.class_id))
+    result = booking_service.book_class(member, booking.class_id)
     
     return {
         "success": result["success"],
@@ -161,7 +161,7 @@ def book_class(booking: BookingCreate, db: Session = Depends(get_db)):
 
 
 @router.delete("/{class_id}/cancel")
-def cancel_booking(class_id: str, data: BookingCancel, db: Session = Depends(get_db)):
+def cancel_booking(class_id: UUID, data: BookingCancel, db: Session = Depends(get_db)):
     """Cancel a member's booking."""
     member_service = MemberService(db)
     booking_service = BookingService(db)
@@ -170,7 +170,7 @@ def cancel_booking(class_id: str, data: BookingCancel, db: Session = Depends(get
     if not member:
         raise HTTPException(status_code=404, detail="Member not found")
     
-    result = booking_service.cancel_booking(member, class_id=UUID(class_id))
+    result = booking_service.cancel_booking(member, class_id=class_id)
     
     if not result["success"]:
         raise HTTPException(status_code=400, detail=result["error"])
@@ -200,15 +200,15 @@ def get_member_bookings(phone: str, db: Session = Depends(get_db)):
 
 @router.post("/{class_id}/attendance/{booking_id}")
 def mark_attendance(
-    class_id: str,
-    booking_id: str,
+    class_id: UUID,
+    booking_id: UUID,
     attended: bool = True,
     db: Session = Depends(get_db)
 ):
     """Mark booking as attended or no-show."""
     service = BookingService(db)
     
-    booking = service.mark_attendance(UUID(booking_id), attended=attended)
+    booking = service.mark_attendance(class_id, booking_id, attended=attended)
     if not booking:
         raise HTTPException(status_code=404, detail="Booking not found")
     
@@ -219,7 +219,7 @@ def mark_attendance(
 
 
 @router.get("/stats/utilization")
-def get_utilization_stats(days: int = 7, db: Session = Depends(get_db)):
+def get_utilization_stats(days: int = Query(7, ge=1, le=365), db: Session = Depends(get_db)):
     """Get class utilization statistics."""
     service = BookingService(db)
     return service.get_utilization_stats(days=days)

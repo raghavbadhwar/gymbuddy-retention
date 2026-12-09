@@ -3,7 +3,9 @@ GymBot-Core Configuration
 Loads all settings from environment variables
 Production-ready, autonomous WhatsApp Agent backend for Gyms.
 """
-from pydantic_settings import BaseSettings
+from pydantic import field_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from functools import lru_cache
 from typing import Optional, Literal
 
@@ -20,8 +22,9 @@ class Settings(BaseSettings):
     whatsapp_phone_number_id: str = ""
     whatsapp_business_account_id: str = ""
     whatsapp_access_token: str = ""
-    whatsapp_verify_token: str = "gymbuddy_verify_token_2026"
-    whatsapp_api_url: str = "https://graph.facebook.com/v18.0"
+    whatsapp_verify_token: str = ""
+    whatsapp_app_secret: str = ""
+    whatsapp_api_url: str = "https://graph.facebook.com/v25.0"
     
     # AI Configuration - Choose your provider
     ai_provider: Literal["openai", "gemini"] = "openai"  # openai or gemini
@@ -32,13 +35,19 @@ class Settings(BaseSettings):
     
     # Gemini AI (alternative)
     gemini_api_key: str = ""
-    gemini_model: str = "gemini-2.0-flash"  # Updated to latest model
+    gemini_model: str = "gemini-flash-latest"
     
     # App Settings
-    app_env: str = "development"
+    app_env: Literal["development", "test", "production"] = "development"
+    admin_api_key: str = ""
+    gym_timezone: str = "Asia/Kolkata"
     app_secret_key: str = "change-this-secret-key-in-production"
     gym_name: str = "FitZone Gym"
-    gym_phone: str = "+919876543210"
+    gym_phone: str = ""
+    gym_hours: str = ""
+    gym_address: str = ""
+    gym_pricing: str = ""
+    gym_facilities: str = ""
     
     # Escalation Settings (for HUMAN_HELP intent)
     manager_phone: str = ""  # Manager's WhatsApp for escalation
@@ -131,9 +140,16 @@ If member Priya (goal: muscle gain, non-veg, just started):
 {conversation_history}
 """
     
-    class Config:
-        env_file = ".env"
-        env_file_encoding = "utf-8"
+    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
+
+    @field_validator("gym_timezone")
+    @classmethod
+    def validate_timezone(cls, value: str) -> str:
+        try:
+            ZoneInfo(value)
+        except ZoneInfoNotFoundError as exc:
+            raise ValueError("Use an IANA time zone such as Asia/Kolkata") from exc
+        return value
 
 
 @lru_cache()

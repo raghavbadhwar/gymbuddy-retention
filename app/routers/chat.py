@@ -11,14 +11,15 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 from pydantic import BaseModel, Field
 from typing import Optional, Dict, Any
-from datetime import datetime
-import json
+import re
 
 from app.database import get_db
 from app.services.member_service import MemberService
 from app.services.workout_service import WorkoutService
 from app.services.diet_service import DietService
-from app.services.ai_service import ai_service
+from app.flows.handlers import MessageHandler
+from app.models.member import PrimaryGoal, DietaryPreference, Gender
+from app.models.conversation import Conversation
 from app.services.ai_engine import ai_engine, Intent
 from app.config import settings
 from loguru import logger
@@ -30,9 +31,15 @@ router = APIRouter(prefix="/api/v1/chat", tags=["Chat"])
 
 class ChatMessage(BaseModel):
     """Incoming chat message."""
-    phone: str = Field(..., description="User's phone number")
-    message: str = Field(..., description="User's message")
-    name: Optional[str] = Field(default="Demo User", description="User's name")
+    phone: str = Field(..., min_length=7, max_length=20, description="User's phone number")
+    message: str = Field(..., min_length=1, max_length=4096, pattern=r"\S", description="User's message")
+    name: Optional[str] = Field(default="Demo User", max_length=100)
+
+
+class ChatAction(BaseModel):
+    id: str
+    title: str
+    description: str | None = None
 
 
 class ChatResponse(BaseModel):
@@ -42,20 +49,21 @@ class ChatResponse(BaseModel):
     member_name: Optional[str] = None
     intent: Optional[str] = None
     is_new_member: bool = False
+    actions: list[ChatAction] = Field(default_factory=list)
     member_context: Optional[Dict[str, Any]] = None
 
 
 class MemberOnboard(BaseModel):
     """Quick onboarding data."""
-    phone: str
-    name: str
-    age: Optional[int] = 25
-    gender: Optional[str] = "male"
-    height_cm: Optional[int] = 170
-    current_weight_kg: Optional[float] = 70
-    target_weight_kg: Optional[float] = 70
-    primary_goal: Optional[str] = "general_fitness"  # weight_loss, muscle_gain, general_fitness
-    dietary_preference: Optional[str] = "non_veg"  # veg, non_veg, eggetarian
+    phone: str = Field(min_length=7, max_length=20)
+    name: str = Field(min_length=2, max_length=100)
+    age: Optional[int] = Field(25, ge=14, le=100)
+    gender: Optional[Gender] = Gender.MALE
+    height_cm: Optional[int] = Field(170, ge=100, le=250)
+    current_weight_kg: Optional[float] = Field(70, ge=30, le=250)
+    target_weight_kg: Optional[float] = Field(70, ge=30, le=250)
+    primary_goal: Optional[PrimaryGoal] = PrimaryGoal.GENERAL_FITNESS
+    dietary_preference: Optional[DietaryPreference] = DietaryPreference.NON_VEG
 
 
 # ========== Endpoints ==========
@@ -73,9 +81,6 @@ async def send_chat_message(chat: ChatMessage, db: Session = Depends(get_db)):
     5. Generates personalized response with real AI
     6. Saves conversation to history
     """
-    from app.models.conversation import Conversation
-    import re
-    
     member_service = MemberService(db)
     workout_service = WorkoutService(db)
     diet_service = DietService(db)
@@ -117,7 +122,7 @@ async def send_chat_message(chat: ChatMessage, db: Session = Depends(get_db)):
     
     # Load conversation history (last 10 messages)
     conversation_history = db.query(Conversation).filter(
-        Conversation.member_id == str(member.id)
+        Conversation.member_id == member.id
     ).order_by(Conversation.created_at.desc()).limit(10).all()
     
     # Format history for AI context
@@ -161,35 +166,47 @@ async def send_chat_message(chat: ChatMessage, db: Session = Depends(get_db)):
     except Exception as e:
         logger.warning(f"Could not load plans: {e}")
     
-    # Classify intent
-    intent_result = await ai_engine.classify_intent(chat.message, is_new_user=is_new)
-    intent = intent_result.get("intent", Intent.GENERAL)
-    
-    logger.info(f"Intent: {intent.value}, Confidence: {intent_result.get('confidence', 0)}")
-    
-    # Save user message to conversation history
-    user_conv = Conversation(
-        member_id=str(member.id),
-        role="user",
-        message=chat.message,
-        intent=intent.value
-    )
-    db.add(user_conv)
-    
-    # Handle specific intents with real data
-    response = await _handle_intent(
-        intent=intent,
-        message=chat.message,
-        member=member,
-        member_context=member_context,
-        workout_service=workout_service,
-        diet_service=diet_service,
-        db=db
-    )
-    
+    handler = MessageHandler(db)
+    conversation = member_service.get_conversation_state(member.phone)
+    message = {"from": member.phone, "content": chat.message.strip()}
+    command = message["content"].casefold()
+    support_reason = ai_engine.escalation_reason(command)
+    active_flows = {"booking", "cancel_booking", "checkin"}
+    if support_reason:
+        intent = Intent.HUMAN_HELP
+        reply = ai_engine.get_escalation_response()
+    elif conversation and conversation.current_flow in active_flows:
+        intent = Intent.GENERAL
+        reply = await handler._continue_flow(conversation, member, message)
+    else:
+        reply = await handler.handle_command(member, command)
+        intent = Intent.GENERAL
+        if reply is None:
+            intent_result = await ai_engine.classify_intent(chat.message, is_new_user=is_new)
+            intent = intent_result["intent"]
+            if intent in {Intent.BOOKING, Intent.CANCEL, Intent.FAQ, Intent.OFF_TOPIC}:
+                reply = await handler._handle_active_member(member, message, intent_result)
+            else:
+                reply = await _handle_intent(
+                    intent, chat.message, member, member_context, workout_service, diet_service
+                )
+
+    actions = []
+    if isinstance(reply, str):
+        response = reply
+    else:
+        response = reply.get("body") or reply["text"]
+        if reply["type"] == "buttons":
+            actions = reply["buttons"]
+        elif reply["type"] == "list":
+            actions = [row for section in reply["sections"] for row in section["rows"]]
+
+    db.add(Conversation(
+        member_id=member.id, role="user", message=chat.message, intent=intent.value
+    ))
     # Save assistant response to conversation history
     assistant_conv = Conversation(
-        member_id=str(member.id),
+        member_id=member.id,
         role="assistant",
         message=response[:500],  # Truncate for storage
         intent=intent.value
@@ -203,6 +220,7 @@ async def send_chat_message(chat: ChatMessage, db: Session = Depends(get_db)):
         member_name=member.name,
         intent=intent.value,
         is_new_member=is_new,
+        actions=actions,
         member_context=member_context
     )
 
@@ -253,7 +271,9 @@ async def quick_onboard(data: MemberOnboard, db: Session = Depends(get_db)):
     
     # Mark onboarding complete
     member.onboarding_completed = True
+    member.onboarding_step = "completed"
     db.commit()
+    member_service.clear_conversation_state(member.phone)
     
     # Generate plans
     try:
@@ -261,7 +281,8 @@ async def quick_onboard(data: MemberOnboard, db: Session = Depends(get_db)):
         diet_plan = await diet_service.generate_plan(member, week_number=1)
         plans_generated = True
     except Exception as e:
-        logger.error(f"Failed to generate plans: {e}")
+        db.rollback()
+        logger.warning("Plan generation failed: {}", type(e).__name__)
         workout_plan = None
         diet_plan = None
         plans_generated = False
@@ -326,7 +347,6 @@ async def _handle_intent(
     member_context: Dict[str, Any],
     workout_service: WorkoutService,
     diet_service: DietService,
-    db: Session
 ) -> str:
     """Handle specific intents with real member data."""
     
@@ -404,24 +424,20 @@ async def _handle_intent(
         
         return f"""👋 Hey {member.name}! Welcome to *{settings.gym_name}*!{goal_text}
 
-I'm GymBuddy, your AI fitness assistant. I remember everything about you and create personalized plans!
+I'm GymBuddy, your fitness assistant. I can use your saved profile to tailor plans.
 
 What would you like today?
 • *workout* - Get your personalized workout
 • *diet* - See your meal plan  
 • *progress* - Check your stats
+• *classes* - View and book a class
 • *help* - See all commands
 
 Just type what you need! 💪"""
     
-    # ===== HUMAN HELP =====
     elif intent == Intent.HUMAN_HELP:
-        return """🙏 I understand you'd like to speak with someone.
+        return ai_engine.get_escalation_response()
 
-Our gym manager will contact you shortly at your number.
-
-In the meantime, is there anything else I can help with?"""
-    
     # ===== GENERAL / FAQ / CONVERSATIONAL =====
     else:
         # Use REAL AI to generate intelligent response with full context

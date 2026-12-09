@@ -3,7 +3,7 @@ Members Router - API endpoints for member management
 """
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
-from typing import List, Optional
+from typing import List, Literal, Optional
 from pydantic import BaseModel, Field
 from datetime import date
 from uuid import UUID
@@ -12,7 +12,7 @@ from app.database import get_db
 from app.services.member_service import MemberService
 from app.services.workout_service import WorkoutService
 from app.services.diet_service import DietService
-from app.models.member import MemberState, PrimaryGoal
+from app.models.member import MemberState, PrimaryGoal, DietaryPreference, Gender
 
 router = APIRouter(prefix="/api/v1/members", tags=["Members"])
 
@@ -22,33 +22,33 @@ router = APIRouter(prefix="/api/v1/members", tags=["Members"])
 class MemberCreate(BaseModel):
     phone: str = Field(..., description="WhatsApp number with country code")
     name: str = Field(..., min_length=2, max_length=100)
-    age: Optional[int] = None
-    gender: Optional[str] = None
-    height_cm: Optional[int] = None
-    current_weight_kg: Optional[float] = None
-    target_weight_kg: Optional[float] = None
-    primary_goal: Optional[str] = None
-    dietary_preference: Optional[str] = None
+    age: Optional[int] = Field(None, ge=14, le=100)
+    gender: Optional[Gender] = None
+    height_cm: Optional[int] = Field(None, ge=100, le=250)
+    current_weight_kg: Optional[float] = Field(None, ge=30, le=250)
+    target_weight_kg: Optional[float] = Field(None, ge=30, le=250)
+    primary_goal: Optional[PrimaryGoal] = None
+    dietary_preference: Optional[DietaryPreference] = None
     membership_start: Optional[date] = None
     membership_end: Optional[date] = None
 
 
 class MemberUpdate(BaseModel):
     name: Optional[str] = None
-    age: Optional[int] = None
-    height_cm: Optional[int] = None
-    current_weight_kg: Optional[float] = None
-    target_weight_kg: Optional[float] = None
-    primary_goal: Optional[str] = None
-    dietary_preference: Optional[str] = None
+    age: Optional[int] = Field(None, ge=14, le=100)
+    height_cm: Optional[int] = Field(None, ge=100, le=250)
+    current_weight_kg: Optional[float] = Field(None, ge=30, le=250)
+    target_weight_kg: Optional[float] = Field(None, ge=30, le=250)
+    primary_goal: Optional[PrimaryGoal] = None
+    dietary_preference: Optional[DietaryPreference] = None
     membership_end: Optional[date] = None
 
 
 class CheckinCreate(BaseModel):
-    weight_kg: Optional[float] = None
+    weight_kg: Optional[float] = Field(None, ge=30, le=250)
     energy_level: Optional[int] = Field(None, ge=1, le=5)
-    diet_compliance: Optional[str] = None
-    workouts_completed: Optional[int] = None
+    diet_compliance: Optional[Literal["fully", "full", "mostly", "poor"]] = None
+    workouts_completed: Optional[int] = Field(None, ge=0, le=7)
 
 
 class MemberResponse(BaseModel):
@@ -75,6 +75,8 @@ def create_member(member: MemberCreate, db: Session = Depends(get_db)):
     existing = service.get_by_phone(member.phone)
     if existing:
         raise HTTPException(status_code=400, detail="Member with this phone already exists")
+    if member.membership_start and member.membership_end and member.membership_end < member.membership_start:
+        raise HTTPException(status_code=422, detail="Membership end must be on or after its start")
     
     new_member = service.create(**member.model_dump())
     

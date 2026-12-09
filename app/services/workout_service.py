@@ -6,8 +6,9 @@ from datetime import datetime, timedelta
 from typing import Optional, List, Dict, Any
 from uuid import UUID
 from sqlalchemy.orm import Session
-from sqlalchemy import and_
+from sqlalchemy import and_, update
 
+from app.clock import gym_time
 from app.models.workout import WorkoutPlan, WeeklyCheckin
 from app.models.member import Member
 from app.services.ai_service import ai_service
@@ -33,14 +34,6 @@ class WorkoutService:
         Generate a new workout plan for a member.
         Uses AI to create personalized plan based on member profile.
         """
-        # Deactivate any existing current plans
-        self.db.query(WorkoutPlan).filter(
-            and_(
-                WorkoutPlan.member_id == member.id,
-                WorkoutPlan.is_current == True
-            )
-        ).update({"is_current": False})
-        
         # Determine parameters based on goal
         goal = member.primary_goal.value if member.primary_goal else "general_fitness"
         experience = member.experience_level or "beginner"
@@ -62,6 +55,17 @@ class WorkoutService:
             target_weight=member.target_weight_kg
         )
         
+        # Generate before taking the write lock. Serialize replacements for this member.
+        self.db.execute(update(Member).where(Member.id == member.id).values(
+            updated_at=Member.updated_at
+        ))
+        self.db.query(WorkoutPlan).filter(
+            and_(
+                WorkoutPlan.member_id == member.id,
+                WorkoutPlan.is_current == True
+            )
+        ).update({"is_current": False})
+
         # Create workout plan
         workout_plan = WorkoutPlan(
             member_id=member.id,
@@ -86,8 +90,16 @@ class WorkoutService:
                 WorkoutPlan.member_id == member_id,
                 WorkoutPlan.is_current == True
             )
-        ).first()
+        ).order_by(WorkoutPlan.created_at.desc()).first()
     
+    def get_plan_summary(self, plan: WorkoutPlan) -> Dict[str, Any]:
+        data = plan.plan_json or {}
+        return {
+            "week_number": plan.week_number,
+            "total_days": data.get("total_days"),
+            "days": list(data.get("days", {})),
+        }
+
     def get_plan_history(self, member_id: UUID, limit: int = 10) -> List[WorkoutPlan]:
         """Get workout plan history for a member."""
         return self.db.query(WorkoutPlan).filter(
@@ -102,7 +114,7 @@ class WorkoutService:
         
         # Get day of week
         days = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
-        today = days[datetime.now().weekday()]
+        today = days[gym_time().weekday()]
         
         days_data = plan.plan_json.get("days", {})
         if today in days_data:
@@ -170,32 +182,42 @@ class WorkoutService:
         """
         Record a weekly check-in for a member.
         """
+        self.db.execute(update(Member).where(Member.id == member.id).values(
+            updated_at=Member.updated_at
+        ))
         # Determine week number
-        days_since_start = (datetime.now().date() - member.membership_start).days if member.membership_start else 0
+        now = gym_time().replace(tzinfo=None)
+        days_since_start = max(0, (now.date() - member.membership_start).days) if member.membership_start else 0
         week_number = (days_since_start // 7) + 1
         
         # Get current plan for planned workouts
         current_plan = self.get_current_plan(member.id)
         workouts_planned = current_plan.plan_json.get("total_days", 5) if current_plan else 5
         
-        checkin = WeeklyCheckin(
-            member_id=member.id,
-            week_start=datetime.now() - timedelta(days=datetime.now().weekday()),
-            week_number=week_number,
-            weight_kg=weight_kg,
-            energy_level=energy_level,
-            diet_compliance=diet_compliance,
-            workouts_planned=workouts_planned,
-            workouts_completed=workouts_completed or 0
-        )
-        
-        self.db.add(checkin)
-        
-        # Update member's current weight
-        if weight_kg:
+        checkin = self.db.query(WeeklyCheckin).filter(
+            WeeklyCheckin.member_id == member.id,
+            WeeklyCheckin.week_number == week_number,
+        ).order_by(WeeklyCheckin.created_at.desc()).first()
+        if checkin is None:
+            checkin = WeeklyCheckin(
+                member_id=member.id,
+                week_start=(now - timedelta(days=now.weekday())).replace(hour=0, minute=0, second=0, microsecond=0),
+                week_number=week_number,
+                workouts_planned=workouts_planned,
+                workouts_completed=0,
+            )
+            self.db.add(checkin)
+
+        for field, value in (
+            ("weight_kg", weight_kg), ("energy_level", energy_level),
+            ("diet_compliance", diet_compliance), ("workouts_completed", workouts_completed),
+        ):
+            if value is not None:
+                setattr(checkin, field, value)
+
+        if weight_kg is not None:
             member.current_weight_kg = weight_kg
-            member.last_checkin_date = datetime.now().date()
-        
+        member.last_checkin_date = now.date()
         self.db.commit()
         self.db.refresh(checkin)
         
@@ -226,7 +248,7 @@ class WorkoutService:
         
         # Calculate avg completion rate
         total_completed = sum(c.workouts_completed or 0 for c in checkins)
-        total_planned = sum(c.workouts_planned or 5 for c in checkins)
+        total_planned = sum(c.workouts_planned if c.workouts_planned is not None else 5 for c in checkins)
         completion_rate = round((total_completed / total_planned) * 100) if total_planned > 0 else 0
         
         # Determine trend
@@ -244,6 +266,7 @@ class WorkoutService:
             "longest_streak": member.longest_streak,
             "weight_change": weight_change,
             "completion_rate": completion_rate,
+            "workouts_this_week": checkins[0].workouts_completed if checkins[0].week_start.date() <= gym_time().date() < checkins[0].week_start.date() + timedelta(days=7) else 0,
             "latest_weight": latest_weight,
             "trend": trend,
             "energy_avg": round(sum(c.energy_level or 3 for c in checkins) / len(checkins), 1)
@@ -251,6 +274,14 @@ class WorkoutService:
     
     def format_progress_for_whatsapp(self, member: Member, summary: Dict) -> str:
         """Format progress summary for WhatsApp."""
+        if not summary["total_weeks"]:
+            return (
+                "📊 *Your Progress Report*\n\n"
+                f"🔥 *Streak:* {summary['current_streak']} days\n"
+                f"🏆 *Best Streak:* {summary['longest_streak']} days\n\n"
+                "Send *checkin* to record your first weekly check-in."
+            )
+
         goal = member.primary_goal.value if member.primary_goal else "fitness"
         
         # Determine emoji based on weight change and goal

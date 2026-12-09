@@ -2,29 +2,33 @@
 Database connection and session management
 """
 from sqlalchemy import create_engine
-from sqlalchemy.ext.declarative import declarative_base
-from sqlalchemy.orm import sessionmaker, Session
+from sqlalchemy.orm import declarative_base, sessionmaker, Session
 from contextlib import contextmanager
 from typing import Generator
 
 from app.config import settings
 
+# Some hosting providers use the historical PostgreSQL URL scheme.
+database_url = settings.database_url
+if database_url.startswith("postgres://"):
+    database_url = "postgresql://" + database_url.removeprefix("postgres://")
+
 # Create engine - SQLite-compatible settings
-if settings.database_url.startswith("sqlite"):
+if database_url.startswith("sqlite"):
     # SQLite doesn't support connection pooling the same way
     engine = create_engine(
-        settings.database_url,
+        database_url,
         connect_args={"check_same_thread": False},  # Allow multi-threaded access
-        echo=settings.app_env == "development"
+        hide_parameters=True
     )
 else:
     # PostgreSQL with connection pooling
     engine = create_engine(
-        settings.database_url,
+        database_url,
         pool_size=10,
         max_overflow=20,
         pool_pre_ping=True,
-        echo=settings.app_env == "development"
+        hide_parameters=True
     )
 
 # Session factory
@@ -65,6 +69,5 @@ def get_db_context() -> Generator[Session, None, None]:
 
 def init_db():
     """Initialize database tables"""
-    # Import all models so they are registered with Base
-    from app.models import member, workout, diet, booking, message
+    import app.models  # Register models before creating tables.
     Base.metadata.create_all(bind=engine)

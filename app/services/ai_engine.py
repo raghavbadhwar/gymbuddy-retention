@@ -17,6 +17,7 @@ from dateutil import parser as date_parser
 from loguru import logger
 
 from app.config import settings
+from app.clock import gym_time, gym_wall_time, utc_naive
 
 # Intent types as specified
 class Intent(str, Enum):
@@ -40,7 +41,7 @@ PROFANITY_WORDS = [
 
 ESCALATION_PHRASES = [
     "speak to manager", "talk to human", "real person", "speak to someone",
-    "call me", "supervisor", "complaint", "sue", "lawyer", "legal",
+    "call me back", "talk to manager", "talk to the manager", "manager please", "supervisor", "complaint", "sue", "lawyer", "legal",
     "unsubscribe", "stop messaging", "leave me alone", "cancel membership"
 ]
 
@@ -62,12 +63,16 @@ class AIEngine:
         self._gemini_model = None
         self._initialize_ai()
     
+    @property
+    def available(self) -> bool:
+        return self._openai_client is not None or self._gemini_model is not None
+
     def _initialize_ai(self):
         """Initialize AI client based on settings."""
         if settings.ai_provider == "openai" and settings.openai_api_key:
             try:
                 from openai import AsyncOpenAI
-                self._openai_client = AsyncOpenAI(api_key=settings.openai_api_key)
+                self._openai_client = AsyncOpenAI(api_key=settings.openai_api_key, timeout=12.0, max_retries=1)
                 logger.info("AI Engine initialized with OpenAI GPT-4o-mini")
             except ImportError:
                 logger.warning("OpenAI package not installed. Run: pip install openai")
@@ -100,9 +105,9 @@ class AIEngine:
         message_lower = message.lower().strip()
         
         # First check for escalation indicators
-        requires_escalation = self._check_escalation(message_lower)
+        requires_escalation = self.escalation_reason(message)
         if requires_escalation:
-            logger.warning(f"Escalation triggered for message: {message[:50]}...")
+            logger.info("Message requires escalation")
             return {
                 "intent": Intent.HUMAN_HELP,
                 "confidence": 0.95,
@@ -122,7 +127,7 @@ class AIEngine:
         # But if they provide meaningful content, classify that instead
         if is_new_user and not has_goal_content:
             greetings = ["hi", "hello", "hey", "good morning", "good evening", "namaste"]
-            is_simple_greeting = any(g in message_lower for g in greetings) and len(message_lower.split()) <= 6
+            is_simple_greeting = any(re.search(rf"\b{re.escape(g)}\b", message_lower) for g in greetings) and len(message_lower.split()) <= 6
             if is_simple_greeting:
                 return {
                     "intent": Intent.NEW_LEAD,
@@ -139,24 +144,26 @@ class AIEngine:
         # Fallback to rule-based classification
         return self._rule_based_classify(message_lower)
     
-    def _check_escalation(self, message: str) -> Optional[str]:
+    def escalation_reason(self, message: str) -> Optional[str]:
         """
         Check if message requires escalation to human.
         Returns reason if escalation needed, None otherwise.
         """
+        normalized = message.casefold()
+
         # Check for profanity
         for word in PROFANITY_WORDS:
-            if word in message:
+            if re.search(rf"\b{re.escape(word)}\b", normalized):
                 return f"profanity_detected: {word}"
         
         # Check for explicit escalation requests
         for phrase in ESCALATION_PHRASES:
-            if phrase in message:
+            if phrase in normalized:
                 return f"escalation_requested: {phrase}"
         
         # Check for frustration indicators
         for indicator in FRUSTRATION_INDICATORS:
-            if indicator in message:
+            if indicator in normalized:
                 return f"frustration_detected: {indicator}"
         
         # Check for excessive punctuation (frustration signal)
@@ -204,7 +211,7 @@ Return ONLY valid JSON:
 }}"""
 
         try:
-            response = await self._generate_json(prompt)
+            response = await self.generate_json(prompt)
             intent_str = response.get("intent", "GENERAL")
             
             # Convert to Intent enum
@@ -230,15 +237,21 @@ Return ONLY valid JSON:
         greetings = ["hi", "hello", "hey", "good morning", "good evening", "namaste", "hola"]
         intro_patterns = ["i am ", "i'm ", "my name is ", "this is ", "call me "]
         
-        is_greeting = any(g in message for g in greetings) and len(message.split()) <= 6
+        is_greeting = any(re.search(rf"\b{re.escape(g)}\b", message) for g in greetings) and len(message.split()) <= 6
         is_intro = any(p in message for p in intro_patterns) and len(message.split()) <= 6
         
         if is_greeting or is_intro:
             return {"intent": Intent.GREETING, "confidence": 0.8, "entities": {}, 
                     "requires_escalation": False, "ambiguous": False}
         
+        # Cancel patterns
+        cancel_keywords = ["cancel", "unbook", "remove booking", "don't want"]
+        if any(k in message for k in cancel_keywords):
+            return {"intent": Intent.CANCEL, "confidence": 0.85, "entities": {},
+                    "requires_escalation": False, "ambiguous": False}
+
         # Booking patterns
-        booking_keywords = ["book", "schedule", "reserve", "slot", "join class", "sign up for"]
+        booking_keywords = ["classes", "book", "schedule", "reserve", "slot", "join class", "sign up for"]
         class_types = ["yoga", "hiit", "spin", "spinning", "strength", "zumba", "aerobics", "pilates", "boxing"]
         
         if any(k in message for k in booking_keywords):
@@ -273,12 +286,6 @@ Return ONLY valid JSON:
             return {"intent": Intent.FAQ, "confidence": 0.85, "entities": {},
                     "requires_escalation": False, "ambiguous": False}
         
-        # Cancel patterns
-        cancel_keywords = ["cancel", "unbook", "remove booking", "don't want"]
-        if any(k in message for k in cancel_keywords):
-            return {"intent": Intent.CANCEL, "confidence": 0.85, "entities": {},
-                    "requires_escalation": False, "ambiguous": False}
-
         # Goal setting / Onboarding patterns - should trigger AI conversation
         goal_keywords = ["goal", "want to", "like to", "lose weight", "lose kg", "gain muscle",
                          "build muscle", "get fit", "be healthy", "my target", "kilos", "kgs",
@@ -446,7 +453,7 @@ Response:"""
     
     async def _ai_parse_booking(self, message: str) -> Dict[str, Any]:
         """Use AI to parse booking details."""
-        today = datetime.now()
+        today = gym_time()
         prompt = f"""Parse this booking request and extract details.
 
 MESSAGE: "{message}"
@@ -477,7 +484,7 @@ If you cannot parse the details, return:
 }}"""
 
         try:
-            result = await self._generate_json(prompt)
+            result = await self.generate_json(prompt)
             
             # Convert to datetime if parsed
             if result.get("parsed_successfully") and result.get("date") and result.get("time"):
@@ -486,7 +493,7 @@ If you cannot parse the details, return:
                         f"{result['date']} {result['time']}", 
                         "%Y-%m-%d %H:%M"
                     )
-                    result["booking_time"] = booking_time
+                    result["booking_time"] = utc_naive(gym_wall_time(booking_time))
                 except ValueError:
                     result["booking_time"] = None
             else:
@@ -524,7 +531,7 @@ If you cannot parse the details, return:
                 break
         
         # Extract date
-        today = datetime.now()
+        today = gym_time()
         date = None
         
         if "today" in message_lower:
@@ -544,6 +551,8 @@ If you cannot parse the details, return:
                     date = (today + timedelta(days=days_ahead)).date()
                     break
         
+        result["booking_date"] = date
+
         # Extract time
         time = None
         time_match = re.search(r'(\d{1,2})(?::(\d{2}))?\s*(am|pm)', message_lower)
@@ -569,12 +578,13 @@ If you cannot parse the details, return:
         if date and time:
             try:
                 booking_time = datetime.strptime(f"{date} {time}", "%Y-%m-%d %H:%M")
-                result["booking_time"] = booking_time
+                result["booking_time"] = utc_naive(gym_wall_time(booking_time))
                 result["time_description"] = booking_time.strftime("%A at %I:%M %p")
                 result["parsed_successfully"] = True
             except ValueError:
                 pass
         
+        result["parsed_successfully"] = bool(result["class_name"] or result["booking_date"])
         return result
     
     def get_ambiguity_response(self, intent: Intent, entities: Dict) -> str:
@@ -595,13 +605,14 @@ If you cannot parse the details, return:
     
     def get_escalation_response(self) -> str:
         """Response when escalating to human."""
-        return "I'm passing this to a human manager. They will text you shortly. 🙏\n\nIn the meantime, is there anything else I can help with?"
+        contact = f" at {settings.gym_phone}" if settings.gym_phone else ""
+        return f"For help from a person, please contact the gym front desk{contact}."
     
     def get_media_response(self, media_type: str) -> str:
         """Response for unsupported media types."""
         return f"I can only read text for now! 📝 Please type your request.\n\nNeed help? Just say 'help' to see what I can do!"
     
-    async def _generate_json(self, prompt: str) -> Dict:
+    async def generate_json(self, prompt: str, *, max_tokens: int = 500) -> Dict:
         """Generate JSON response from AI."""
         if self._openai_client:
             response = await self._openai_client.chat.completions.create(
@@ -611,11 +622,11 @@ If you cannot parse the details, return:
                     {"role": "user", "content": prompt}
                 ],
                 temperature=0.3,
-                max_tokens=500
+                max_tokens=max_tokens
             )
             text = response.choices[0].message.content.strip()
         elif self._gemini_model:
-            response = self._gemini_model.generate_content(prompt)
+            response = await self._gemini_model.generate_content_async(prompt, request_options={"timeout": 15})
             text = response.text.strip()
         else:
             raise ValueError("No AI provider configured")
@@ -628,7 +639,10 @@ If you cannot parse the details, return:
         if text.startswith("json"):
             text = text[4:].strip()
         
-        return json.loads(text)
+        data = json.loads(text)
+        if not isinstance(data, dict):
+            raise ValueError("Expected a JSON object")
+        return data
     
     async def _generate_text(self, prompt: str) -> str:
         """Generate text response from AI with retry for rate limits."""
@@ -650,7 +664,7 @@ If you cannot parse the details, return:
             max_retries = 3
             for attempt in range(max_retries):
                 try:
-                    response = self._gemini_model.generate_content(prompt)
+                    response = await self._gemini_model.generate_content_async(prompt, request_options={"timeout": 15})
                     return response.text.strip()
                 except Exception as e:
                     error_str = str(e).lower()
